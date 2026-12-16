@@ -3,7 +3,7 @@ appName = "chat-server"
 host = "0.0.0.0"
 port = 8000
 grpcPort = 8001
-grpcAddr = "chat-server:8001"
+grpcAddr = "connector:8001"
 
 [mysqlConfig]
 host = "mysql"
@@ -18,12 +18,9 @@ port = 6379
 password = ""
 db = 0
 
-[logConfig]
-logPath = "your log path"
-
 [kafkaConfig]
-hostPort = "kafka:9092" # "kafka:9092,kafka:9093,kafka:9094" 多个kafka服务器
-timeout = 1 # 单位秒
+hostPort = "kafka:9092"
+timeout = 1
 
 [staticSrcConfig]
 staticAvatarPath = "./static/avatars"
@@ -31,13 +28,8 @@ staticFilePath = "./static/files"
 
 [jwtConfig]
 secret = "chat-super-secret-key-change-in-production"
-accessTokenExpiry = 15      # Access Token 有效期（分钟）
-refreshTokenExpiry = 168    # Refresh Token 有效期（小时），168小时 = 7天
+accessTokenExpiry = 15
+refreshTokenExpiry = 168
 
 [snowflakeConfig]
-machineId = 1  # 雪花算法节点 ID (0-1023)，分布式部署时每个节点需不同
-
-[otelConfig]
-endpoint = "tempo:4317"
-serviceName = "chat-server"
-enabled = true
+machineId = 1

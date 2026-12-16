@@ -13,6 +13,9 @@ spec:
     metadata:
       labels:
         app: redis
+      annotations:
+        linkerd.io/inject: disabled
+        sidecar.istio.io/inject: "false"
     spec:
       containers:
         - name: redis
@@ -36,8 +39,12 @@ kind: Service
 metadata:
   name: redis
   namespace: chat-system
+  annotations:
+    config.linkerd.io/opaque-ports: "6379"
 spec:
   ports:
-    - port: 6379
+    - name: redis
+      appProtocol: tcp
+      port: 6379
   selector:
     app: redis

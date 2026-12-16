@@ -2,14 +2,15 @@ syntax = "proto3";
 
 package connector;
 
-option go_package = "kama_chat_server/api/gen/connector;connectorpb";
+option go_package = "chat_server/api/gen/connector;connectorpb";
 
-// ConnectorService 连接服务内部 gRPC 接口，供后端微服务向目标客户端直推消息
 service ConnectorService {
-    // 单用户精准下推
+
     rpc PushMessage (PushMessageRequest) returns (PushMessageResponse);
-    // 批量推送
-    rpc BatchPushMessage (BatchPushMessageRequest) returns (BatchPushMessageResponse);
+
+    rpc PushMessageToUsers (PushMessageToUsersRequest) returns (PushMessageToUsersResponse);
+
+    rpc KickConnection (KickConnectionRequest) returns (KickConnectionResponse);
 }
 
 message PushMessageRequest {
@@ -23,12 +24,22 @@ message PushMessageResponse {
     string error_msg = 2;
 }
 
-message BatchPushMessageRequest {
+message PushMessageToUsersRequest {
     repeated string target_user_ids = 1;
     string message_uuid = 2;
     bytes payload = 3;
 }
 
-message BatchPushMessageResponse {
+message PushMessageToUsersResponse {
     repeated string failed_user_ids = 1;
+}
+
+message KickConnectionRequest {
+    string target_user_id = 1;
+    string reason = 2;
+    string kicker_conn_addr = 3;
+}
+
+message KickConnectionResponse {
+    bool kicked = 1;
 }

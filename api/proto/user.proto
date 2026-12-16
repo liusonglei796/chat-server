@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package user;
 
-option go_package = "kama_chat_server/api/gen/user";
+option go_package = "chat_server/api/gen/user";
 
 import "google/api/annotations.proto";
 import "errors/errors.proto";

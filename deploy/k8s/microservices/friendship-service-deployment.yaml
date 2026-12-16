@@ -14,27 +14,33 @@ spec:
     metadata:
       labels:
         app: friendship
+      annotations:
+        linkerd.io/inject: enabled
+        config.linkerd.io/opaque-ports: "3306,6379,9092,33066,63855"
+        sidecar.istio.io/inject: "true"
     spec:
       containers:
         - name: friendship-service
-          image: kama-chat/friendship-service:latest
+          image: chat-server/friendship-service:latest
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 50054
+            - name: grpc
+              containerPort: 50054
+            - name: http
+              containerPort: 8004
           env:
-            - name: ETCD_ENDPOINTS
-              value: "etcd:2379"
-            # 拆库：friendship_service 只访问 chat_friendship
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: APP_ENV
+              value: "prod"
             - name: DB_NAME
               value: "chat_friendship"
             - name: MYSQL_USER
               value: "svc_friendship"
             - name: MYSQL_PASSWORD
               value: "svc_friendship_pwd"
-            # 【Toxiproxy 插桩点】拉黑写接口的事务全部走这两个地址，
-            # 由 toxiproxy 注入延迟/断连以验证原子性与幂等性。
-            # 其它服务仍直连 mysql:3306 / redis:6379，避免把 CDC 的 binlog 位点
-            # 也拖进故障域。
             - name: MYSQL_HOST
               value: "mysql"
             - name: MYSQL_PORT
@@ -81,12 +87,6 @@ spec:
             name: chat-config
 
 ---
-# 【劫持后的 Service】friendship_service 把自身地址以服务名形式注册到 etcd
-# （cmd/friendship_service/main.go 里硬编码 "friendship-service:50054"），
-# 因此把同名 Service 的 selector 指向 toxiproxy Pod，
-# 所有 gRPC 客户端（Envoy / Gin 网关 / apply / message）都会自动经过代理，
-# 无需改动任何 Go 代码。
-# 真实后端由下方 friendship-service-real 暴露。
 apiVersion: v1
 kind: Service
 metadata:
@@ -98,10 +98,15 @@ spec:
   ports:
     - protocol: TCP
       name: grpc
+      appProtocol: grpc
       port: 50054
       targetPort: 50054
+    - protocol: TCP
+      name: http
+      appProtocol: http
+      port: 8004
+      targetPort: 8004
 ---
-# 真实后端 Service：仅被 toxiproxy 作为 upstream 使用
 apiVersion: v1
 kind: Service
 metadata:
@@ -113,5 +118,11 @@ spec:
   ports:
     - protocol: TCP
       name: grpc
+      appProtocol: grpc
       port: 50054
       targetPort: 50054
+    - protocol: TCP
+      name: http
+      appProtocol: http
+      port: 8004
+      targetPort: 8004

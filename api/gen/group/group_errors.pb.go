@@ -154,3 +154,63 @@ func IsServerBusy(err error) bool {
 func ErrorServerBusy(format string, args ...interface{}) *errors.Error {
 	return errors.New(503, GroupErrorReason_SERVER_BUSY.String(), fmt.Sprintf(format, args...))
 }
+
+func IsApplyNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == GroupErrorReason_APPLY_NOT_FOUND.String() && e.Code == 404
+}
+
+func ErrorApplyNotFound(format string, args ...interface{}) *errors.Error {
+	return errors.New(404, GroupErrorReason_APPLY_NOT_FOUND.String(), fmt.Sprintf(format, args...))
+}
+
+func IsApplyAlreadyProcessed(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == GroupErrorReason_APPLY_ALREADY_PROCESSED.String() && e.Code == 400
+}
+
+func ErrorApplyAlreadyProcessed(format string, args ...interface{}) *errors.Error {
+	return errors.New(400, GroupErrorReason_APPLY_ALREADY_PROCESSED.String(), fmt.Sprintf(format, args...))
+}
+
+func IsAlreadyInGroup(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == GroupErrorReason_ALREADY_IN_GROUP.String() && e.Code == 400
+}
+
+func ErrorAlreadyInGroup(format string, args ...interface{}) *errors.Error {
+	return errors.New(400, GroupErrorReason_ALREADY_IN_GROUP.String(), fmt.Sprintf(format, args...))
+}
+
+func IsBlockedByUser(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == GroupErrorReason_BLOCKED_BY_USER.String() && e.Code == 403
+}
+
+func ErrorBlockedByUser(format string, args ...interface{}) *errors.Error {
+	return errors.New(403, GroupErrorReason_BLOCKED_BY_USER.String(), fmt.Sprintf(format, args...))
+}
+
+func IsApplyConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == GroupErrorReason_APPLY_CONFLICT.String() && e.Code == 409
+}
+
+func ErrorApplyConflict(format string, args ...interface{}) *errors.Error {
+	return errors.New(409, GroupErrorReason_APPLY_CONFLICT.String(), fmt.Sprintf(format, args...))
+}

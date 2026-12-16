@@ -1,23 +1,14 @@
 package infra
 
 import (
-	cacheinfra "kama_chat_server/internal/infra/cache"
-	"kama_chat_server/internal/infra/debounce"
-	redisinfra "kama_chat_server/internal/infra/redis"
+	"chat_server/internal/infra/connroute"
+	redisinfra "chat_server/internal/infra/redis"
 )
 
-// ProvideCache 初始化 Redis 异步服务并导出
-func ProvideCache() (cacheinfra.AsyncCacheService, func(), error) {
-	cacheService := redisinfra.Init()
+func ProvideRouteStore() (connroute.Store, func(), error) {
+	store := redisinfra.InitRouteStore()
 	cleanup := func() {
-		if rc, ok := cacheService.(*redisinfra.RedisCache); ok {
-			rc.Release()
-		}
+		store.Close()
 	}
-	return cacheService, cleanup, nil
-}
-
-// ProvideDebounceStore 提供防抖底层存储
-func ProvideDebounceStore() debounce.Store {
-	return debounce.NewRedisStore(redisinfra.NewClient())
+	return store, cleanup, nil
 }

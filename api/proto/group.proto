@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package group;
 
-option go_package = "kama_chat_server/api/gen/group";
+option go_package = "chat_server/api/gen/group";
 
 import "google/api/annotations.proto";
 import "errors/errors.proto";
@@ -21,6 +21,11 @@ enum GroupErrorReason {
     UNAUTHORIZED = 10 [(errors.code) = 401];
     FORBIDDEN = 11 [(errors.code) = 403];
     SERVER_BUSY = 12 [(errors.code) = 503];
+    APPLY_NOT_FOUND = 13 [(errors.code) = 404];
+    APPLY_ALREADY_PROCESSED = 14 [(errors.code) = 400];
+    ALREADY_IN_GROUP = 15 [(errors.code) = 400];
+    BLOCKED_BY_USER = 16 [(errors.code) = 403];
+    APPLY_CONFLICT = 17 [(errors.code) = 409];
 }
 
 service GroupService {
@@ -83,14 +88,39 @@ service GroupService {
             body: "*"
         };
     }
-    // 检查用户是否为群成员
+
     rpc CheckGroupMember (CheckGroupMemberRequest) returns (CheckGroupMemberResponse);
-    // 获取群全部成员ID（供消息服务群发用，不要求调用方是成员）
+
     rpc ListGroupMemberIds (ListGroupMemberIdsRequest) returns (ListGroupMemberIdsResponse);
-    // 获取用户在某群的角色（供 apply 服务跨库校验管理员权限）
-    rpc GetGroupMemberRole (GetGroupMemberRoleRequest) returns (GetGroupMemberRoleResponse);
-    // 跨服务添加群成员（供 apply 审批加群成功后直调）
-    rpc AddGroupMember (AddGroupMemberRequest) returns (AddGroupMemberResponse);
+    rpc ApplyGroup (ApplyGroupRequest) returns (ApplyGroupResponse) {
+        option (google.api.http) = {
+            post: "/groups/applies"
+            body: "*"
+        };
+    }
+    rpc GetGroupApplyList (GetGroupApplyListRequest) returns (GetGroupApplyListResponse) {
+        option (google.api.http) = {
+            get: "/groups/applies"
+        };
+    }
+    rpc PassGroupApply (PassGroupApplyRequest) returns (PassGroupApplyResponse) {
+        option (google.api.http) = {
+            put: "/groups/applies/approve"
+            body: "*"
+        };
+    }
+    rpc RefuseGroupApply (RefuseGroupApplyRequest) returns (RefuseGroupApplyResponse) {
+        option (google.api.http) = {
+            put: "/groups/applies/refuse"
+            body: "*"
+        };
+    }
+    rpc BlockGroupApply (BlockGroupApplyRequest) returns (BlockGroupApplyResponse) {
+        option (google.api.http) = {
+            put: "/groups/applies/block"
+            body: "*"
+        };
+    }
 }
 
 message CreateGroupRequest {
@@ -219,17 +249,43 @@ message ListGroupMemberIdsResponse {
     repeated string user_ids = 1;
 }
 
-message GetGroupMemberRoleRequest {
+message ApplyGroupRequest {
     string group_id = 1;
-    string user_id = 2;
+    string message = 2;
+    string client_token = 3;
 }
-message GetGroupMemberRoleResponse {
-    int32 role = 1;
+message ApplyGroupResponse {}
+
+message GetGroupApplyListRequest {
+    string group_id = 1;
+    int32 page = 2;
+    int32 page_size = 3;
+}
+message GroupApplyListRespond {
+    string applicant_id = 1;
+    string applicant_name = 2;
+    string applicant_avatar = 3;
+    string message = 4;
+}
+message GetGroupApplyListResponse {
+    int64 total = 1;
+    repeated GroupApplyListRespond list = 2;
 }
 
-message AddGroupMemberRequest {
+message PassGroupApplyRequest {
     string group_id = 1;
-    string user_id = 2;
-    int32 role = 3;
+    string applicant_id = 2;
 }
-message AddGroupMemberResponse {}
+message PassGroupApplyResponse {}
+
+message RefuseGroupApplyRequest {
+    string group_id = 1;
+    string applicant_id = 2;
+}
+message RefuseGroupApplyResponse {}
+
+message BlockGroupApplyRequest {
+    string group_id = 1;
+    string applicant_id = 2;
+}
+message BlockGroupApplyResponse {}

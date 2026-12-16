@@ -9,19 +9,14 @@ data:
     appName = "chat-server"
     host = "0.0.0.0"
     port = 8000
-    # 网关内部 gRPC 服务端口（下行推送入口）
     grpcPort = 8001
-    # 【关键】网关向 Redis 注册的自身 gRPC 地址。
-    # message_service 读取 Redis 的 user:gateway:<userId> 后按此地址回推消息，
-    # 使用完整集群域名避免 Alpine musl libc ndots 导致的 DNS 查询超时。
-    grpcAddr = "chat-server.chat-system.svc.cluster.local:8001"
+    grpcAddr = "connector.chat-system.svc.cluster.local:8001"
 
     [mysqlConfig]
     host = "mysql"
     port = 3306
     user = "root"
     password = "${MYSQL_PASSWORD}"
-    # 默认库名，各微服务通过 DB_NAME 环境变量覆盖为 chat_user/chat_apply/...
     databaseName = "chat"
 
     [redisConfig]
@@ -29,9 +24,6 @@ data:
     port = 6379
     password = "${REDIS_PASSWORD}"
     db = 0
-
-    [logConfig]
-    logPath = "/app/logs"
 
     [kafkaConfig]
     hostPort = "kafka:9092"
@@ -48,9 +40,3 @@ data:
 
     [snowflakeConfig]
     machineId = 1
-
-    [otelConfig]
-    # 本地 k3s 无 otel-collector，关闭采集
-    endpoint = "otel-collector.default.svc.cluster.local:4317"
-    serviceName = "chat-server"
-    enabled = false

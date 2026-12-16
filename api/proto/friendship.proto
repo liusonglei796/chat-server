@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package friendship;
 
-option go_package = "kama_chat_server/api/gen/friendship";
+option go_package = "chat_server/api/gen/friendship";
 
 import "google/api/annotations.proto";
 import "errors/errors.proto";
@@ -20,6 +20,13 @@ enum FriendshipErrorReason {
     UNAUTHORIZED = 9 [(errors.code) = 401];
     FORBIDDEN = 10 [(errors.code) = 403];
     SERVER_BUSY = 11 [(errors.code) = 503];
+    APPLY_NOT_FOUND = 12 [(errors.code) = 404];
+    APPLY_ALREADY_PROCESSED = 13 [(errors.code) = 400];
+    CANNOT_APPLY_SELF = 14 [(errors.code) = 400];
+    ALREADY_FRIENDS = 15 [(errors.code) = 400];
+    BLOCKED_BY_USER = 16 [(errors.code) = 403];
+    APPLY_CONFLICT = 17 [(errors.code) = 409];
+    NO_PERMISSION = 18 [(errors.code) = 403];
 }
 
 service FriendshipService {
@@ -38,13 +45,13 @@ service FriendshipService {
             delete: "/friends"
         };
     }
-    rpc BlackFriend (BlackFriendRequest) returns (BlackFriendResponse) {
+    rpc BlockFriend (BlockFriendRequest) returns (BlockFriendResponse) {
         option (google.api.http) = {
             put: "/friends/block"
             body: "*"
         };
     }
-    rpc UnblackFriend (UnblackFriendRequest) returns (UnblackFriendResponse) {
+    rpc UnblockFriend (UnblockFriendRequest) returns (UnblockFriendResponse) {
         option (google.api.http) = {
             delete: "/friends/block"
         };
@@ -55,10 +62,37 @@ service FriendshipService {
             body: "*"
         };
     }
-    // 检查好友关系状态：0=非好友 1=正常 2=已拉黑对方 3=被对方拉黑
+
     rpc CheckFriendship (CheckFriendshipRequest) returns (CheckFriendshipResponse);
-    // 跨服务建立双向好友关系（供 apply 审批通过后直调）
-    rpc EstablishFriendship (EstablishFriendshipRequest) returns (EstablishFriendshipResponse);
+    rpc ApplyFriend (ApplyFriendRequest) returns (ApplyFriendResponse) {
+        option (google.api.http) = {
+            post: "/friends/applies"
+            body: "*"
+        };
+    }
+    rpc GetFriendApplyList (GetFriendApplyListRequest) returns (GetFriendApplyListResponse) {
+        option (google.api.http) = {
+            get: "/friends/applies"
+        };
+    }
+    rpc PassFriendApply (PassFriendApplyRequest) returns (PassFriendApplyResponse) {
+        option (google.api.http) = {
+            put: "/friends/applies/approve"
+            body: "*"
+        };
+    }
+    rpc RefuseFriendApply (RefuseFriendApplyRequest) returns (RefuseFriendApplyResponse) {
+        option (google.api.http) = {
+            put: "/friends/applies/refuse"
+            body: "*"
+        };
+    }
+    rpc BlockFriendApply (BlockFriendApplyRequest) returns (BlockFriendApplyResponse) {
+        option (google.api.http) = {
+            put: "/friends/applies/block"
+            body: "*"
+        };
+    }
 }
 
 message GetFriendListRequest {
@@ -98,17 +132,17 @@ message DeleteFriendRequest {
 }
 message DeleteFriendResponse {}
 
-message BlackFriendRequest {
+message BlockFriendRequest {
     string user_id = 1;
     string friend_id = 2;
 }
-message BlackFriendResponse {}
+message BlockFriendResponse {}
 
-message UnblackFriendRequest {
+message UnblockFriendRequest {
     string user_id = 1;
     string friend_id = 2;
 }
-message UnblackFriendResponse {}
+message UnblockFriendResponse {}
 
 message UpdateRemarkRequest {
     string user_id = 1;
@@ -125,8 +159,39 @@ message CheckFriendshipResponse {
     int32 status = 1;
 }
 
-message EstablishFriendshipRequest {
-    string user_id = 1;
-    string friend_id = 2;
+message ApplyFriendRequest {
+    string friend_id = 1;
+    string message = 2;
+    string client_token = 3;
 }
-message EstablishFriendshipResponse {}
+message ApplyFriendResponse {}
+
+message GetFriendApplyListRequest {
+    int32 page = 1;
+    int32 page_size = 2;
+}
+message FriendApplyListRespond {
+    string applicant_id = 1;
+    string applicant_name = 2;
+    string applicant_avatar = 3;
+    string message = 4;
+}
+message GetFriendApplyListResponse {
+    int64 total = 1;
+    repeated FriendApplyListRespond list = 2;
+}
+
+message PassFriendApplyRequest {
+    string applicant_id = 1;
+}
+message PassFriendApplyResponse {}
+
+message RefuseFriendApplyRequest {
+    string applicant_id = 1;
+}
+message RefuseFriendApplyResponse {}
+
+message BlockFriendApplyRequest {
+    string applicant_id = 1;
+}
+message BlockFriendApplyResponse {}

@@ -2,8 +2,6 @@ package message_type
 
 import "testing"
 
-// TestMessageTypeValuesStable 锁定持久化到数据库和客户端的消息类型数值。
-// 1（原语音）和 3（原音视频通话）已移除，但编号不能被后续类型复用。
 func TestMessageTypeValuesStable(t *testing.T) {
 	if Text != 0 {
 		t.Fatalf("Text = %d, want 0", Text)

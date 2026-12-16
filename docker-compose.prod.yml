@@ -1,10 +1,6 @@
-# 生产环境 docker-compose 配置
-# 包含：高可用、监控、日志、优化配置
-
 version: '3.8'
 
 services:
-  # ============ Redis 集群 ============
   redis-master:
     image: redis:7-alpine
     container_name: sms_redis_master
@@ -46,7 +42,6 @@ services:
       retries: 5
     restart: always
 
-  # ============ 应用服务 ============
   app1:
     build:
       context: .
@@ -113,7 +108,6 @@ services:
         max-file: "5"
         labels: "app=sms,instance=2"
 
-  # ============ Nginx 反向代理 ============
   nginx:
     image: nginx:alpine
     container_name: sms_nginx
@@ -142,46 +136,10 @@ services:
         max-size: "100m"
         max-file: "10"
 
-  # ============ 监控 - Prometheus ============
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: sms_prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus_data:/prometheus
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--storage.tsdb.retention.time=30d'
-    networks:
-      - sms_network
-    restart: always
-
-  # ============ 监控 - Grafana ============
-  grafana:
-    image: grafana/grafana:latest
-    container_name: sms_grafana
-    ports:
-      - "3000:3000"
-    environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin123
-      - GF_USERS_ALLOW_SIGN_UP=false
-    volumes:
-      - grafana_data:/var/lib/grafana
-    depends_on:
-      - prometheus
-    networks:
-      - sms_network
-    restart: always
-
 volumes:
   redis_master_data:
   redis_replica_data:
   nginx_logs:
-  prometheus_data:
-  grafana_data:
 
 networks:
   sms_network:

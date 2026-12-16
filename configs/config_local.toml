@@ -24,9 +24,6 @@ accessKeySecret = "YOUR_ACCESS_KEY_SECRET"
 signName = "阿里云短信测试"
 templateCode = "SMS_154950909"
 
-[logConfig]
-logPath = "your log path"
-
 [kafkaConfig]
 hostPort = "127.0.0.1:9095"
 timeout = 1
@@ -42,13 +39,3 @@ refreshTokenExpiry = 168
 
 [snowflakeConfig]
 machineId = 1
-
-[otelConfig]
-endpoint = "localhost:4317"
-serviceName = "chat-server"
-enabled = false
-
-[modelScopeConfig]
-apiKey = ""
-baseUrl = "https://api-inference.modelscope.cn/v1"
-model = "moonshotai/Kimi-K2.5"

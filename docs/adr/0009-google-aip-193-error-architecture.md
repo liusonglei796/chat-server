@@ -7,7 +7,7 @@ The system previously returned legacy 4-digit numeric business error codes (1001
 We decided to adopt the official **Google AIP-193 Error Specification** natively across all microservices:
 1. **Canonical gRPC Codes**: Classify errors into standard gRPC canonical status codes (e.g., `InvalidArgument`, `NotFound`, `PermissionDenied`, `AlreadyExists`, `Unavailable`), which Envoy maps 1:1 to semantic HTTP 4xx/5xx status codes.
 2. **Proto-First ErrorReason via Kratos**: Declare service-scoped `enum XxxErrorReason` in each microservice `.proto` file with `(errors.code)` annotations, compiled via `protoc-gen-go-errors` into strongly-typed constructors and predicates.
-3. **Structured Error Payload**: Carry domain context and failure reasons inside `google.rpc.ErrorInfo` (`domain: "kama.chat"`, uppercase `reason`, and key-value `metadata`) within the `details` field of `google.rpc.Status`.
+3. **Structured Error Payload**: Carry domain context and failure reasons inside `google.rpc.ErrorInfo` (`domain: "chat.local"`, uppercase `reason`, and key-value `metadata`) within the `details` field of `google.rpc.Status`.
 4. **Server-Side Observability**: Configure Zap with `zap.AddStacktrace(zapcore.ErrorLevel)` to record multi-frame call stacks and correlate with OpenTelemetry TraceIDs in backend logs, while strictly suppressing internal stack trace leakage to client responses.
 
 ## Consequences

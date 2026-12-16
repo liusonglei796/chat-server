@@ -14,18 +14,27 @@ spec:
     metadata:
       labels:
         app: message-service
+      annotations:
+        linkerd.io/inject: enabled
+        config.linkerd.io/opaque-ports: "3306,6379,9092,33066,63855"
+        sidecar.istio.io/inject: "true"
     spec:
       containers:
         - name: message-service
-          image: kama-chat/message-service:latest
+          image: chat-server/message-service:latest
           imagePullPolicy: IfNotPresent
           ports:
-            # 【修复】旧 manifest 占用了 50054，那是 friendship_service 的端口。
-            # message_service 实际监听 50056（cmd/message_service/main.go）。
-            - containerPort: 50056
+            - name: grpc
+              containerPort: 50056
+            - name: http
+              containerPort: 8006
           env:
-            - name: ETCD_ENDPOINTS
-              value: "etcd:2379"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: APP_ENV
+              value: "prod"
             - name: DB_NAME
               value: "chat_message"
             - name: MYSQL_USER
@@ -80,5 +89,12 @@ spec:
     app: message-service
   ports:
     - protocol: TCP
+      name: grpc
+      appProtocol: grpc
       port: 50056
       targetPort: 50056
+    - protocol: TCP
+      name: http
+      appProtocol: http
+      port: 8006
+      targetPort: 8006

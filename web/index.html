@@ -15,7 +15,6 @@
 
 <body>
 
-  <!-- ==================== Login Page ==================== -->
   <div id="login-page">
     <div class="login-card">
       <div class="login-logo">&#128172;</div>
@@ -23,7 +22,6 @@
       <p class="login-subtitle" id="auth-subtitle">登录以开始聊天</p>
       <div id="login-error" class="login-error"></div>
 
-      <!-- Login Form -->
       <form id="login-form" onsubmit="return false;">
         <div class="form-group">
           <label class="form-label">用户名</label>
@@ -45,7 +43,6 @@
           onclick="App.showRegister()">注册</a>
       </p>
 
-      <!-- Register Form -->
       <form id="register-form" class="hidden" onsubmit="return false;">
         <div class="form-group">
           <label class="form-label">用户名</label>
@@ -74,10 +71,9 @@
     </div>
   </div>
 
-  <!-- ==================== App Page ==================== -->
   <div id="app-page">
     <div class="app-container">
-      <!-- Sidebar -->
+
       <div class="sidebar" id="sidebar">
         <div class="sidebar-header">
           <div class="sidebar-avatar" id="sidebar-avatar" onclick="App.showProfile()"></div>
@@ -98,7 +94,7 @@
           <button class="sidebar-tab" data-tab="friends" onclick="App.switchTab('friends')">好友</button>
           <button class="sidebar-tab" data-tab="groups" onclick="App.switchTab('groups')">群组</button>
         </div>
-        <!-- Sessions Tab -->
+
         <div class="sidebar-content" id="tab-sessions">
           <div style="padding:12px 16px;border-bottom:1px solid var(--border)">
             <input type="text" class="form-input"
@@ -107,7 +103,7 @@
           </div>
           <div id="session-list"></div>
         </div>
-        <!-- Friends Tab -->
+
         <div class="sidebar-content hidden" id="tab-friends">
           <div class="add-form">
             <input type="text" id="add-friend-input" class="form-input" placeholder="输入用户ID添加好友">
@@ -115,7 +111,7 @@
           </div>
           <div id="friend-list"></div>
         </div>
-        <!-- Groups Tab -->
+
         <div class="sidebar-content hidden" id="tab-groups">
           <div class="add-form">
             <input type="text" id="create-group-input" class="form-input" placeholder="输入群组名称创建群组">
@@ -125,15 +121,14 @@
         </div>
       </div>
 
-      <!-- Chat Area -->
       <div class="chat-area" id="chat-area">
-        <!-- Empty State -->
+
         <div id="chat-empty" class="empty-state">
           <div class="empty-state-icon">&#128172;</div>
           <div class="empty-state-text">欢迎使用 Chat Server</div>
           <div class="empty-state-desc">选择一个会话开始聊天</div>
         </div>
-        <!-- Active Chat -->
+
         <div id="chat-active" class="hidden" style="display:none;flex-direction:column;height:100%">
           <div class="chat-header">
             <button class="mobile-back-btn" onclick="App.closeChat()">
@@ -167,7 +162,6 @@
     </div>
   </div>
 
-  <!-- ==================== Profile Modal ==================== -->
   <div id="profile-modal" class="modal-overlay hidden" onclick="if(event.target===this)App.closeProfile()">
     <div class="modal">
       <div class="modal-header">
@@ -216,7 +210,6 @@
     </div>
   </div>
 
-  <!-- ==================== Toast Container ==================== -->
   <div class="toast-container" id="toast-container"></div>
 
   <script src="/web/js/app.js"></script>

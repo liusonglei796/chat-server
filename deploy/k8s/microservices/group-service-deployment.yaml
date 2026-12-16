@@ -14,27 +14,33 @@ spec:
     metadata:
       labels:
         app: group-service
+      annotations:
+        linkerd.io/inject: enabled
+        config.linkerd.io/opaque-ports: "3306,6379,9092,33066,63855"
+        sidecar.istio.io/inject: "true"
     spec:
       containers:
         - name: group-service
-          image: kama-chat/group-service:latest
+          image: chat-server/group-service:latest
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 50055
+            - name: grpc
+              containerPort: 50055
+            - name: http
+              containerPort: 8005
           env:
-            - name: ETCD_ENDPOINTS
-              value: "etcd:2379"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: APP_ENV
+              value: "prod"
             - name: DB_NAME
               value: "chat_group"
             - name: MYSQL_USER
               value: "svc_group"
             - name: MYSQL_PASSWORD
               value: "svc_group_pwd"
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: chat-secrets
-                  key: REDIS_PASSWORD
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -78,5 +84,12 @@ spec:
     app: group-service
   ports:
     - protocol: TCP
+      name: grpc
+      appProtocol: grpc
       port: 50055
       targetPort: 50055
+    - protocol: TCP
+      name: http
+      appProtocol: http
+      port: 8005
+      targetPort: 8005

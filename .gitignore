@@ -1,33 +1,23 @@
-# Binaries for programs and plugins
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-/kama_chat_server
+/chat_server
 
-# Test binary, built with `go test -c`
 *.test
 
-# Output of the go coverage tool, specifically when used with Litmus
 *.out
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Logs
 *.log
 your log path/
 
-# Worktrees
 .worktrees/
 
-# Environment variables
 .env
 .env.local
 .env.*.local
 
-# Compiled service binaries
 /bin/
 /main
 /user_service
@@ -36,16 +26,13 @@ your log path/
 /gateway
 /connector
 /group_service
-/apply_service
 /friendship_service
 
-# OpenCode & tool internal state
 /.omo/
 /.omg/
 /.sisyphus/
 /.playwright-mcp/
 
-# One-off refactor / codegen scripts
 /do_refactor.py
 /gen_*.py
 /refactor_*.py
@@ -54,5 +41,4 @@ your log path/
 /.tmp/
 /tools/bin/
 
-# 本地 k3s 混沌验证环境的构建产物（scripts/k3s/build-images.ps1 生成）
 /build/

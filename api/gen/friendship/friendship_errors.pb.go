@@ -142,3 +142,87 @@ func IsServerBusy(err error) bool {
 func ErrorServerBusy(format string, args ...interface{}) *errors.Error {
 	return errors.New(503, FriendshipErrorReason_SERVER_BUSY.String(), fmt.Sprintf(format, args...))
 }
+
+func IsApplyNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_APPLY_NOT_FOUND.String() && e.Code == 404
+}
+
+func ErrorApplyNotFound(format string, args ...interface{}) *errors.Error {
+	return errors.New(404, FriendshipErrorReason_APPLY_NOT_FOUND.String(), fmt.Sprintf(format, args...))
+}
+
+func IsApplyAlreadyProcessed(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_APPLY_ALREADY_PROCESSED.String() && e.Code == 400
+}
+
+func ErrorApplyAlreadyProcessed(format string, args ...interface{}) *errors.Error {
+	return errors.New(400, FriendshipErrorReason_APPLY_ALREADY_PROCESSED.String(), fmt.Sprintf(format, args...))
+}
+
+func IsCannotApplySelf(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_CANNOT_APPLY_SELF.String() && e.Code == 400
+}
+
+func ErrorCannotApplySelf(format string, args ...interface{}) *errors.Error {
+	return errors.New(400, FriendshipErrorReason_CANNOT_APPLY_SELF.String(), fmt.Sprintf(format, args...))
+}
+
+func IsAlreadyFriends(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_ALREADY_FRIENDS.String() && e.Code == 400
+}
+
+func ErrorAlreadyFriends(format string, args ...interface{}) *errors.Error {
+	return errors.New(400, FriendshipErrorReason_ALREADY_FRIENDS.String(), fmt.Sprintf(format, args...))
+}
+
+func IsBlockedByUser(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_BLOCKED_BY_USER.String() && e.Code == 403
+}
+
+func ErrorBlockedByUser(format string, args ...interface{}) *errors.Error {
+	return errors.New(403, FriendshipErrorReason_BLOCKED_BY_USER.String(), fmt.Sprintf(format, args...))
+}
+
+func IsApplyConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_APPLY_CONFLICT.String() && e.Code == 409
+}
+
+func ErrorApplyConflict(format string, args ...interface{}) *errors.Error {
+	return errors.New(409, FriendshipErrorReason_APPLY_CONFLICT.String(), fmt.Sprintf(format, args...))
+}
+
+func IsNoPermission(err error) bool {
+	if err == nil {
+		return false
+	}
+	e := errors.FromError(err)
+	return e.Reason == FriendshipErrorReason_NO_PERMISSION.String() && e.Code == 403
+}
+
+func ErrorNoPermission(format string, args ...interface{}) *errors.Error {
+	return errors.New(403, FriendshipErrorReason_NO_PERMISSION.String(), fmt.Sprintf(format, args...))
+}

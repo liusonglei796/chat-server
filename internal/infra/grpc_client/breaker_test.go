@@ -2,28 +2,27 @@ package grpc_client_test
 
 import (
 	"context"
+	"errors"
 	"net"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	kerrors "github.com/go-kratos/kratos/v2/errors"
+	"github.com/go-kratos/kratos/v2/middleware/circuitbreaker"
+	kmetadata "github.com/go-kratos/kratos/v2/middleware/metadata"
+	kgrpc "github.com/go-kratos/kratos/v2/transport/grpc"
 	"github.com/stretchr/testify/assert"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
+	"github.com/stretchr/testify/require"
 
-	connectorpb "kama_chat_server/api/gen/connector"
-	"kama_chat_server/pkg/interceptor"
+	connectorpb "chat_server/api/gen/connector"
 )
 
-// mockConnectorServiceForBreaker 用于测试熔断器的 Mock gRPC 服务
 type mockConnectorServiceForBreaker struct {
 	connectorpb.UnimplementedConnectorServiceServer
 
-	pushCallCount      int32
-	batchPushCallCount int32
+	pushCallCount        int32
+	pushToUsersCallCount int32
 
 	pushErrHandler func(count int) error
 }
@@ -38,128 +37,121 @@ func (s *mockConnectorServiceForBreaker) PushMessage(ctx context.Context, req *c
 	return &connectorpb.PushMessageResponse{Success: true}, nil
 }
 
-func (s *mockConnectorServiceForBreaker) BatchPushMessage(ctx context.Context, req *connectorpb.BatchPushMessageRequest) (*connectorpb.BatchPushMessageResponse, error) {
-	atomic.AddInt32(&s.batchPushCallCount, 1)
-	return &connectorpb.BatchPushMessageResponse{}, nil
+func (s *mockConnectorServiceForBreaker) PushMessageToUsers(ctx context.Context, req *connectorpb.PushMessageToUsersRequest) (*connectorpb.PushMessageToUsersResponse, error) {
+	atomic.AddInt32(&s.pushToUsersCallCount, 1)
+	return &connectorpb.PushMessageToUsersResponse{}, nil
 }
 
-// startMockBreakerServer 启动本地轻量测试 gRPC 服务
 func startMockBreakerServer(t *testing.T, svc *mockConnectorServiceForBreaker) (string, func()) {
+	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
-	s := grpc.NewServer()
+	s := kgrpc.NewServer(
+		kgrpc.Listener(lis),
+		kgrpc.Middleware(
+			kmetadata.Server(kmetadata.WithPropagatedPrefix("x-user-id", "x-idempotency-key", "x-md-")),
+		),
+	)
 	connectorpb.RegisterConnectorServiceServer(s, svc)
 
 	go func() {
-		_ = s.Serve(lis)
+		_ = s.Start(context.Background())
 	}()
 
 	cleanup := func() {
-		s.Stop()
-		_ = lis.Close()
+		_ = s.Stop(context.Background())
 	}
 	return lis.Addr().String(), cleanup
 }
 
-// TestCircuitBreaker_MethodLevelIsolation 验证核心准则：熔断器是方法级（Method-level）隔离
-// MethodA (PushMessage) 发生系统崩溃并熔断后，MethodB (BatchPushMessage) 依然 100% 正常调用，互不株连！
+func dialTestConnectorClient(t *testing.T, addr string) connectorpb.ConnectorServiceClient {
+	t.Helper()
+	conn, err := kgrpc.DialInsecure(
+		context.Background(),
+		kgrpc.WithEndpoint(addr),
+		kgrpc.WithTimeout(5*time.Second),
+		kgrpc.WithMiddleware(
+			circuitbreaker.Client(),
+			kmetadata.Client(kmetadata.WithPropagatedPrefix("x-user-id", "x-idempotency-key", "x-md-")),
+		),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return connectorpb.NewConnectorServiceClient(conn)
+}
+
 func TestCircuitBreaker_MethodLevelIsolation(t *testing.T) {
 	mockSvc := &mockConnectorServiceForBreaker{
 		pushErrHandler: func(count int) error {
-			// 始终返回 Unavailable 系统级错误
-			return status.Errorf(codes.Unavailable, "gateway connection timeout")
+			return kerrors.ServiceUnavailable("CONNECTOR_UNAVAILABLE", "connector connection timeout")
 		},
 	}
 
 	addr, cleanup := startMockBreakerServer(t, mockSvc)
 	defer cleanup()
 
-	// 针对该测试设置阈值为连续 5 次错误，超时熔断窗口 500ms
-	breakerInterceptor := interceptor.CircuitBreakerInterceptor(
-		interceptor.WithBreakerTimeout(500 * time.Millisecond),
-	)
-
-	conn, err := grpc.NewClient(
-		addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(breakerInterceptor),
-	)
-	assert.NoError(t, err)
-	defer conn.Close()
-
-	client := connectorpb.NewConnectorServiceClient(conn)
+	client := dialTestConnectorClient(t, addr)
 	ctx := context.Background()
 
-	// 1. 连续调用 PushMessage 5 次，使其达到连续 5 次失败熔断阈值
-	for i := 0; i < 5; i++ {
+	var breakerBlocked int
+	for i := 0; i < 150; i++ {
 		_, err := client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
 		assert.Error(t, err)
+		if errors.Is(err, circuitbreaker.ErrNotAllowed) {
+			breakerBlocked++
+		}
 	}
 
-	// 2. 验证第 6 次调用 PushMessage 已被熔断器快速失败拦截（Client-side Fast Fail）
-	_, err = client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
-	assert.Error(t, err)
-	assert.True(t, strings.Contains(err.Error(), "circuit breaker open for method"), "应命中 PushMessage 熔断")
+	assert.Greater(t, breakerBlocked, 0, "重复 503 错误应触发 SRE 熔断并返回 circuitbreaker.ErrNotAllowed")
+	assert.Less(t, atomic.LoadInt32(&mockSvc.pushCallCount), int32(150), "熔断触发后客户端应本地快速失败")
 
-	// 3. 关键验证：同一服务内的 BatchPushMessage 接口完全不受影响，依然健康调用并成功！
-	batchResp, err := client.BatchPushMessage(ctx, &connectorpb.BatchPushMessageRequest{TargetUserIds: []string{"u1"}})
-	assert.NoError(t, err, "Method-level 熔断隔离：BatchPushMessage 绝不能被 PushMessage 的熔断株连！")
-	assert.NotNil(t, batchResp)
-	assert.Equal(t, int32(1), atomic.LoadInt32(&mockSvc.batchPushCallCount))
+	pushUsersResp, err := client.PushMessageToUsers(ctx, &connectorpb.PushMessageToUsersRequest{TargetUserIds: []string{"u1"}})
+	assert.NoError(t, err, "Method-level 熔断隔离：PushMessageToUsers 不应被 PushMessage 熔断株连")
+	assert.NotNil(t, pushUsersResp)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&mockSvc.pushToUsersCallCount))
 }
 
-// TestCircuitBreaker_ExcludeBusinessErrors 验证核心准则：业务逻辑错误与 4xx 不计入熔断失败率
-// 即使连续发生 15 次业务参数错误，熔断器也绝对不会进入 Open 状态
-func TestCircuitBreaker_ExcludeBusinessErrors(t *testing.T) {
+func TestCircuitBreaker_Exclude4xxBusinessErrors(t *testing.T) {
 	mockSvc := &mockConnectorServiceForBreaker{
 		pushErrHandler: func(count int) error {
-			// 模拟业务逻辑报错（400 参数非法）
-			return status.Errorf(codes.InvalidArgument, "invalid user id")
+			if count%2 == 0 {
+				return kerrors.NotFound("USER_NOT_FOUND", "user not found")
+			}
+			return kerrors.BadRequest("INVALID_USER_ID", "invalid user id")
 		},
 	}
 
 	addr, cleanup := startMockBreakerServer(t, mockSvc)
 	defer cleanup()
 
-	breakerInterceptor := interceptor.CircuitBreakerInterceptor()
-
-	conn, err := grpc.NewClient(
-		addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(breakerInterceptor),
-	)
-	assert.NoError(t, err)
-	defer conn.Close()
-
-	client := connectorpb.NewConnectorServiceClient(conn)
+	client := dialTestConnectorClient(t, addr)
 	ctx := context.Background()
 
-	// 连续发起 15 次业务报错调用
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 150; i++ {
 		_, err := client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "bad_user"})
 		assert.Error(t, err)
-		st, ok := status.FromError(err)
-		assert.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
+		assert.False(t, errors.Is(err, circuitbreaker.ErrNotAllowed), "4xx 错误不应触发熔断")
+		assert.True(t, kerrors.IsBadRequest(err) || kerrors.IsNotFound(err), "应保留 4xx 语义错误: %v", err)
 	}
 
-	// 验证服务端确实收到了全部 15 次请求，且熔断器未被触发（第 16 次仍然正常穿透至服务端）
-	assert.Equal(t, int32(15), atomic.LoadInt32(&mockSvc.pushCallCount))
-	_, err = client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "bad_user"})
+	assert.Equal(t, int32(150), atomic.LoadInt32(&mockSvc.pushCallCount))
+	_, err := client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "bad_user"})
 	assert.Error(t, err)
-	assert.False(t, strings.Contains(err.Error(), "circuit breaker open"), "业务错误绝不应该使熔断器跳闸！")
+	assert.False(t, errors.Is(err, circuitbreaker.ErrNotAllowed))
+	assert.Equal(t, int32(151), atomic.LoadInt32(&mockSvc.pushCallCount))
 }
 
-// TestCircuitBreaker_SelfHealing 验证核心准则：半开（Half-Open）探测与自愈恢复
-// 熔断后经过冷却期，探测请求成功后，熔断器自动重置回 Closed 状态
-func TestCircuitBreaker_SelfHealing(t *testing.T) {
-	failSwitch := int32(1) // 1=fail, 0=success
+func TestCircuitBreaker_TripOn5xxAndRecover(t *testing.T) {
+	var failSwitch int32 = 1
 
 	mockSvc := &mockConnectorServiceForBreaker{
 		pushErrHandler: func(count int) error {
 			if atomic.LoadInt32(&failSwitch) == 1 {
-				return status.Errorf(codes.Unavailable, "downstream crash")
+				if count%2 == 0 {
+					return kerrors.InternalServer("INTERNAL_ERR", "internal server error")
+				}
+				return kerrors.ServiceUnavailable("DOWNSTREAM_CRASH", "downstream crash")
 			}
 			return nil
 		},
@@ -168,43 +160,26 @@ func TestCircuitBreaker_SelfHealing(t *testing.T) {
 	addr, cleanup := startMockBreakerServer(t, mockSvc)
 	defer cleanup()
 
-	// 配置较短的冷却期 80ms 用于快速测试
-	breakerInterceptor := interceptor.CircuitBreakerInterceptor(
-		interceptor.WithBreakerTimeout(80 * time.Millisecond),
-	)
-
-	conn, err := grpc.NewClient(
-		addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(breakerInterceptor),
-	)
-	assert.NoError(t, err)
-	defer conn.Close()
-
-	client := connectorpb.NewConnectorServiceClient(conn)
+	client := dialTestConnectorClient(t, addr)
 	ctx := context.Background()
 
-	// 1. 触发连续 5 次失败，使熔断器开启 (Open)
-	for i := 0; i < 5; i++ {
-		_, _ = client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
+	var notAllowedCount int
+	for i := 0; i < 150; i++ {
+		_, err := client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
+		assert.Error(t, err)
+		if errors.Is(err, circuitbreaker.ErrNotAllowed) {
+			notAllowedCount++
+		}
 	}
+	assert.Greater(t, notAllowedCount, 20, "连续 500/503 错误应使 SRE 熔断器打开并返回 circuitbreaker.ErrNotAllowed")
 
-	// 2. 确认已开启熔断
-	_, err = client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
-	assert.True(t, strings.Contains(err.Error(), "circuit breaker open"))
-
-	// 3. 模拟下游服务恢复
 	atomic.StoreInt32(&failSwitch, 0)
+	time.Sleep(3200 * time.Millisecond)
 
-	// 4. 等待冷却期超时 (100ms > 80ms)，熔断器进入 Half-Open 状态
-	time.Sleep(100 * time.Millisecond)
-
-	// 5. 发送半开探测请求，应恢复成功！
 	resp, err := client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
-	assert.NoError(t, err, "半开探测请求应成功通过并自愈")
+	assert.NoError(t, err, "窗口过期后 SRE 熔断器应恢复放行")
 	assert.True(t, resp.Success)
 
-	// 6. 后续请求继续正常通行，熔断器已回到 Closed 状态
 	resp2, err := client.PushMessage(ctx, &connectorpb.PushMessageRequest{TargetUserId: "u1"})
 	assert.NoError(t, err)
 	assert.True(t, resp2.Success)

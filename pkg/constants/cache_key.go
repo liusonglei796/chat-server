@@ -1,26 +1,5 @@
 package constants
 
-// ==================== Redis 缓存 Key 前缀 ====================
-// 统一使用 `:` 作为分隔符，格式: {模块}:{子模块}:{标识}
 const (
-	// 用户相关
-	CacheKeyUserInfo       = "user:info:"        // 完整用户信息（GetUserInfo）
-	CacheKeyUserPublicInfo = "user:public_info:" // 公开用户信息（GetPublicUserInfo）
-	CacheKeyUserToken      = "user:token:"       // Refresh Token ID（单点互踢）
-	CacheKeySSOToken       = "sso:token:"        // SSO Access Token（单点登录）
-
-	// 群组相关
-	CacheKeyGroupInfo      = "group:info:"       // 群组详情
-	CacheKeyGroupMembers   = "group:members:"    // 群成员详情列表
-	CacheKeyGroupMemberIDs = "group:member_ids:" // 群成员 ID 列表（消息扇出/撤回用，成员变更时失效）
-
-	// 消息相关
-	CacheKeyMessageZSet      = "msg:zset:"           // 消息有序集合（游标分页热点缓存）
-
-	// 会话相关
-	CacheKeySessionOpen = "session:open:" // 单个会话缓存（OpenSession）
-	CacheKeySessionSeq  = "session:seq:"  // 会话内单调递增 SeqID 发号器 (INCR)
-
-	// 连接服务路由相关
-	CacheKeyUserConn = "user:conn:" // 用户所在连接服务节点地址 (Value: conn_grpc_addr)
+	CacheKeyUserConn = "user:conn:"
 )

@@ -5,7 +5,7 @@ package message;
 import "google/api/annotations.proto";
 import "errors/errors.proto";
 
-option go_package = "kama_chat_server/api/gen/message";
+option go_package = "chat_server/api/gen/message";
 
 enum MessageErrorReason {
     MESSAGE_UNSPECIFIED = 0;
@@ -24,7 +24,7 @@ enum MessageErrorReason {
 }
 
 service MessageService {
-    // Message
+
     rpc SendMessage (SendMessageRequest) returns (SendMessageResponse) {
         option (google.api.http) = {
             post: "/messages/send"
@@ -54,8 +54,7 @@ service MessageService {
             body: "*"
         };
     }
-    
-    // Session
+
     rpc CreateSession (CreateSessionRequest) returns (CreateSessionResponse);
     rpc CheckOpenSessionAllowed (CheckOpenSessionAllowedRequest) returns (CheckOpenSessionAllowedResponse) {
         option (google.api.http) = {
@@ -100,10 +99,9 @@ service MessageService {
     rpc DeleteFriendSessions (DeleteFriendSessionsRequest) returns (DeleteFriendSessionsResponse);
 }
 
-// Message Requests/Responses
 message SendMessageRequest {
     string session_id = 1;
-    // 0 文本、2 文件、4 撤回；1/3 为历史保留值，服务端不再支持。
+
     int32 type = 2;
     string content = 3;
     string url = 4;
@@ -116,7 +114,6 @@ message SendMessageRequest {
     string file_name = 11;
     string client_msg_id = 13;
 
-    // 音视频通话已移除，保留字段编号，避免旧客户端字段被重新使用。
     reserved 12;
     reserved "av_data";
 }
@@ -205,7 +202,6 @@ message GetMessagesResponse {
     bool has_more = 3;
 }
 
-// Session Requests/Responses
 message CreateSessionRequest {
     string send_id = 1;
     string receive_id = 2;

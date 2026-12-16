@@ -1,4 +1,3 @@
-// Package database 提供通用的 MySQL GORM 数据库连接管理与迁移工具
 package database
 
 import (
@@ -11,10 +10,9 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
-	"kama_chat_server/internal/infra/config"
+	"chat_server/internal/infra/config"
 )
 
-// Open 根据配置与指定的数据库名称初始化 GORM 实例
 func Open(conf *config.MysqlConfig, dbName string) (*gorm.DB, error) {
 	if dbName == "" {
 		dbName = conf.DatabaseName
@@ -32,14 +30,13 @@ func Open(conf *config.MysqlConfig, dbName string) (*gorm.DB, error) {
 
 	sqlDB, err := db.DB()
 	if err == nil {
-		sqlDB.SetMaxIdleConns(10)
-		sqlDB.SetMaxOpenConns(100)
+		sqlDB.SetMaxIdleConns(20)
+		sqlDB.SetMaxOpenConns(20)
 	}
 
 	return db, nil
 }
 
-// AutoMigrate 为指定数据库实例迁移模型表结构，容忍 1050 (table already exists) 偶发竞态
 func AutoMigrate(db *gorm.DB, models ...interface{}) error {
 	if len(models) == 0 {
 		return nil

@@ -3,10 +3,12 @@ package idempotency
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
-	"kama_chat_server/pkg/errorx"
-	"kama_chat_server/pkg/interceptor"
+	kerrors "github.com/go-kratos/kratos/v2/errors"
+
+	"chat_server/pkg/interceptor"
 )
 
 func TestIsRetryable(t *testing.T) {
@@ -24,51 +26,51 @@ func TestIsRetryable(t *testing.T) {
 		},
 		{
 			name:          "invalid param 4xx",
-			err:           errorx.New(errorx.CodeInvalidParam, "参数错误"),
+			err:           kerrors.BadRequest("INVALID_PARAM", "参数错误"),
 			wantRetryable: false,
-			wantCode:      errorx.CodeInvalidParam,
+			wantCode:      http.StatusBadRequest,
 		},
 		{
 			name:          "unauthorized 401",
-			err:           errorx.New(errorx.CodeUnauthorized, "未登录"),
+			err:           kerrors.Unauthorized("UNAUTHORIZED", "未登录"),
 			wantRetryable: false,
-			wantCode:      errorx.CodeUnauthorized,
+			wantCode:      http.StatusUnauthorized,
 		},
 		{
 			name:          "not found 404",
-			err:           errorx.New(errorx.CodeNotFound, "用户不存在"),
+			err:           kerrors.NotFound("NOT_FOUND", "用户不存在"),
 			wantRetryable: false,
-			wantCode:      errorx.CodeNotFound,
+			wantCode:      http.StatusNotFound,
 		},
 		{
 			name:          "server busy 503",
-			err:           errorx.ErrServerBusy,
+			err:           kerrors.ServiceUnavailable("SERVER_BUSY", "服务繁忙"),
 			wantRetryable: true,
-			wantCode:      errorx.CodeServerBusy,
+			wantCode:      http.StatusServiceUnavailable,
 		},
 		{
 			name:          "conflict lock 409/retryable",
-			err:           errorx.New(errorx.CodeConflict, "正在处理中"),
+			err:           kerrors.Conflict("CONFLICT", "正在处理中"),
 			wantRetryable: true,
-			wantCode:      errorx.CodeConflict,
+			wantCode:      http.StatusConflict,
 		},
 		{
 			name:          "db error 500",
-			err:           errorx.New(errorx.CodeDBError, "数据库连接失败"),
+			err:           kerrors.InternalServer("DB_ERROR", "数据库连接失败"),
 			wantRetryable: true,
-			wantCode:      errorx.CodeDBError,
+			wantCode:      http.StatusInternalServerError,
 		},
 		{
 			name:          "context deadline exceeded",
 			err:           context.DeadlineExceeded,
 			wantRetryable: true,
-			wantCode:      errorx.CodeTimeout,
+			wantCode:      http.StatusGatewayTimeout,
 		},
 		{
 			name:          "raw unknown error",
 			err:           errors.New("unknown error"),
 			wantRetryable: false,
-			wantCode:      errorx.CodeServerBusy,
+			wantCode:      http.StatusServiceUnavailable,
 		},
 	}
 
@@ -101,7 +103,6 @@ func TestContextKeyUnification(t *testing.T) {
 	ctx := context.Background()
 	key := "test-idempotency-key-123"
 
-	// 验证 ContextWithKey 注入后能被 interceptor 读取
 	ctxWithKey := ContextWithKey(ctx, key)
 	if got := interceptor.GetIdempotencyKeyFromContext(ctxWithKey); got != key {
 		t.Errorf("interceptor.GetIdempotencyKeyFromContext() = %v, want %v", got, key)
@@ -110,7 +111,6 @@ func TestContextKeyUnification(t *testing.T) {
 		t.Errorf("KeyFromContext() = %v, want %v", got, key)
 	}
 
-	// 验证 interceptor.ContextWithIdempotencyKey 注入后能被 KeyFromContext 读取
 	ctxWithInter := interceptor.ContextWithIdempotencyKey(ctx, key)
 	if got := KeyFromContext(ctxWithInter); got != key {
 		t.Errorf("KeyFromContext() from interceptor context = %v, want %v", got, key)

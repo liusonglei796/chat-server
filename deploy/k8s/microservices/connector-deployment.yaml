@@ -1,0 +1,195 @@
+# 使用 apps/v1 版本的 Kubernetes Deployment API。
+apiVersion: apps/v1
+# 声明此资源是 Deployment，用于维护指定数量的 Pod。
+kind: Deployment
+# Deployment 的元数据。
+metadata:
+  # Deployment 资源名。
+  name: connector
+  # 此资源所属的 Kubernetes 命名空间。
+  namespace: chat-system
+  # Deployment 自身的标签。
+  labels:
+    # 应用标识，用于筛选和归类 connector 资源。
+    app: connector
+# Deployment 的期望状态和 Pod 模板配置。
+spec:
+  # 期望同时运行的 connector Pod 数量。
+  replicas: 3
+  # Deployment 用于识别其管理的 Pod 的选择器。
+  selector:
+    # Pod 必须带有以下标签才会由此 Deployment 管理。
+    matchLabels:
+      # 用 app 标签匹配 connector Pod。
+      app: connector
+  # 创建 Pod 所使用的模板。
+  template:
+    # Pod 的元数据。
+    metadata:
+      # 添加到每个 connector Pod 上的标签，需与上面的选择器一致。
+      labels:
+        # 标识该 Pod 属于 connector 应用。
+        app: connector
+    # Pod 内的调度、终止及容器配置。
+    spec:
+      # 收到终止信号后，容器最多有 30 秒进行优雅退出；超时后 Kubernetes 会强制终止。
+      terminationGracePeriodSeconds: 30
+      # Pod 中运行的容器列表。
+      containers:
+        # connector 主容器。
+        - name: connector
+          # 容器镜像及标签。
+          image: chat-server/connector:latest
+          # 本地已有镜像时优先使用；仅在本地没有时拉取镜像。
+          imagePullPolicy: IfNotPresent
+          # 容器声明的服务端口。
+          ports:
+            # HTTP/WebSocket 服务端口。
+            - containerPort: 8000
+            # gRPC 服务端口。
+            - containerPort: 8001
+          # 注入到容器中的环境变量。
+          env:
+            # 应用运行环境。
+            - name: APP_ENV
+              value: "prod"
+            # 从当前 Pod 状态读取 Pod IP。
+            - name: POD_IP
+              valueFrom:
+                # 使用 Kubernetes 字段引用获取 Pod 信息。
+                fieldRef:
+                  # Pod 的 IP 地址。
+                  fieldPath: status.podIP
+            # gRPC 服务监听地址；引用上面注入的 Pod IP 和 gRPC 端口。
+            - name: CONNECTOR_GRPC_ADDR
+              value: "$(POD_IP):8001"
+            # gRPC 服务端口。
+            - name: CONNECTOR_GRPC_PORT
+              value: "8001"
+            # 从 Kubernetes Secret 读取 MySQL 密码。
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                # 引用 Secret 中的指定键。
+                secretKeyRef:
+                  # Secret 资源名。
+                  name: chat-secrets
+                  # Secret 中保存密码的键名。
+                  key: MYSQL_PASSWORD
+            # 从 Kubernetes Secret 读取 Redis 密码。
+            - name: REDIS_PASSWORD
+              valueFrom:
+                # 引用 Secret 中的指定键。
+                secretKeyRef:
+                  # Secret 资源名。
+                  name: chat-secrets
+                  # Secret 中保存密码的键名。
+                  key: REDIS_PASSWORD
+            # 从 Kubernetes Secret 读取 JWT 签名密钥。
+            - name: JWT_SECRET
+              valueFrom:
+                # 引用 Secret 中的指定键。
+                secretKeyRef:
+                  # Secret 资源名。
+                  name: chat-secrets
+                  # Secret 中保存 JWT 密钥的键名。
+                  key: JWT_SECRET
+          # 容器的 CPU 和内存资源配置。
+          resources:
+            # 调度器为容器预留的最低资源。
+            requests:
+              # 至少请求 0.1 个 CPU 核心。
+              cpu: "100m"
+              # 至少请求 128 MiB 内存。
+              memory: "128Mi"
+            # 容器可使用的资源上限。
+            limits:
+              # 最多使用 0.5 个 CPU 核心。
+              cpu: "500m"
+              # 最多使用 512 MiB 内存。
+              memory: "512Mi"
+          # 启动探针：启动成功前暂停就绪和存活检查，避免慢启动时被误判。
+          startupProbe:
+            # 通过 TCP 连接检查服务端口是否已开始监听。
+            tcpSocket:
+              port: 8000
+            # 每隔 10 秒检查一次。
+            periodSeconds: 10
+            # 连续失败 30 次后判定启动失败，约提供 5 分钟启动时间。
+            failureThreshold: 30
+          # 就绪探针：检查容器是否已准备好接收流量。
+          readinessProbe:
+            # 通过 TCP 连接检查服务端口是否可用。
+            tcpSocket:
+              port: 8000
+            # 容器启动 5 秒后开始首次检查。
+            initialDelaySeconds: 5
+            # 每隔 10 秒检查一次。
+            periodSeconds: 10
+          # 存活探针：检查容器是否仍正常运行，失败时 Kubernetes 可重启容器。
+          livenessProbe:
+            # 通过 TCP 连接检查服务端口是否可用。
+            tcpSocket:
+              port: 8000
+            # 容器启动 15 秒后开始首次检查。
+            initialDelaySeconds: 15
+            # 每隔 20 秒检查一次。
+            periodSeconds: 20
+          # 将 Pod 中的卷挂载到容器内。
+          volumeMounts:
+            # 要挂载的卷名称，需与 Pod spec.volumes 中的名称一致。
+            - name: config-volume
+              # 容器内配置文件的挂载路径。
+              mountPath: /app/configs/config.toml
+              # 只将卷中的 config.toml 文件挂载到上述路径。
+              subPath: config.toml
+
+      # Pod 可使用的卷定义。
+      volumes:
+        # 配置文件卷。
+        - name: config-volume
+          # 使用 ConfigMap 提供卷内容。
+          configMap:
+            # 提供配置文件的 ConfigMap 名称。
+            name: chat-config
+
+---
+# 使用 v1 版本的 Kubernetes Service API。
+apiVersion: v1
+# 声明此资源是 Service，用于为 connector Pod 提供稳定的网络入口。
+kind: Service
+# Service 的元数据。
+metadata:
+  # Service 资源名。
+  name: connector
+  # 此资源所属的 Kubernetes 命名空间。
+  namespace: chat-system
+# Service 的访问方式、后端选择器和端口映射。
+spec:
+  # ClusterIP 只提供集群内部访问地址。
+  type: ClusterIP
+  # 将流量转发给带有以下标签的 Pod。
+  selector:
+  # 只将流量发送给 app 标签为 connector 的 Pod。
+    app: connector
+  # Service 对外提供的端口及其到容器端口的映射。
+  ports:
+    # HTTP/WebSocket 服务端口映射。
+    # 使用 TCP 传输协议。
+    - protocol: TCP
+      name: http-ws
+      # 提示集群网络组件该端口承载 HTTP 流量。
+      appProtocol: http
+      # Service 在集群内提供的端口。
+      port: 8000
+      # 转发到 Pod 容器的端口。
+      targetPort: 8000
+    # gRPC 服务端口映射。
+    # 使用 TCP 传输协议。
+    - protocol: TCP
+      name: grpc
+      # 提示集群网络组件该端口承载 gRPC 流量。
+      appProtocol: grpc
+      # Service 在集群内提供的端口。
+      port: 8001
+      # 转发到 Pod 容器的端口。
+      targetPort: 8001

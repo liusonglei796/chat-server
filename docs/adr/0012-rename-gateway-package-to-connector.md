@@ -25,12 +25,12 @@
    - `Dockerfile` 与 `docker-compose.yml` 统一更新构建入口为 `SERVICE_PATH: ./cmd/connector`。
 
 3. **传输层监听文件统一为 `http_server.go` 与 `HttpServer`**：
-   - 将 `ws_server.go` 重命名为 `http_server.go`，类型对齐为 `HttpServer`，直观反映底层本质就是标准库 `net/http.Server`（监听 HTTP 8000 端口，专职负责 `/ws` WebSocket Upgrade 握手升级、`/health` 探活与 `/metrics` 监控）。
+   - 将 `ws_server.go` 重命名为 `http_server.go`，类型对齐为 `HttpServer`，直观反映底层本质就是标准库 `net/http.Server`（监听 HTTP 8000 端口，专职负责 `/ws` WebSocket Upgrade 握手升级与 `/health` 探活）。
    - 物理删除旧有的 `httpServerShim` 冗余适配器，让 `HttpServer` 直接实现原生 `http.Handler` 接口；与长连接状态生命周期管理器 `ConnectorServer` 及内部通信 `GrpcServerWrapper`（8001）形成清晰的关注点分离。
 
 4. **Protobuf 契约与微服务下推链路完整过度（Breaking Complete Transition）**：
    - 彻底物理删除 `api/proto/gateway.proto` 与生成代码 `api/gen/gateway`；
-   - 新建 `api/proto/connector.proto`，声明 `package connector;` 与服务 `service ConnectorService`，编译生成 `kama_chat_server/api/gen/connector`（`connectorpb`）；
+   - 新建 `api/proto/connector.proto`，声明 `package connector;` 与服务 `service ConnectorService`，编译生成 `chat_server/api/gen/connector`（`connectorpb`）；
    - 全面物理删除所有历史过渡别名（彻底清除 `ChatServer`, `GatewayGrpcServer`, `GatewayApp`, `ProvideChatServer`, `NewGatewayGrpcServer`, `CacheKeyUserGateway` 等）；
    - 基础设施层 `internal/infra/grpc_client` 中的直推方法全量更名为 `GetConnectorClient`、`PushToConnector`、`BatchPushToConnector`，业务微服务（`message`, `friendship`）全量迁移至全新契约。
 

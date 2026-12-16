@@ -14,28 +14,33 @@ spec:
     metadata:
       labels:
         app: user-service
+      annotations:
+        linkerd.io/inject: enabled
+        config.linkerd.io/opaque-ports: "3306,6379,9092,33066,63855"
+        sidecar.istio.io/inject: "true"
     spec:
       containers:
         - name: user-service
-          image: kama-chat/user-service:latest
+          image: chat-server/user-service:latest
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 50051
+            - name: grpc
+              containerPort: 50051
+            - name: http
+              containerPort: 8002
           env:
-            - name: ETCD_ENDPOINTS
-              value: "etcd:2379"
-            # 拆库：user_service 只访问 chat_user
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: APP_ENV
+              value: "prod"
             - name: DB_NAME
               value: "chat_user"
             - name: MYSQL_USER
               value: "svc_user"
             - name: MYSQL_PASSWORD
               value: "svc_user_pwd"
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: chat-secrets
-                  key: REDIS_PASSWORD
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -79,5 +84,12 @@ spec:
     app: user-service
   ports:
     - protocol: TCP
+      name: grpc
+      appProtocol: grpc
       port: 50051
       targetPort: 50051
+    - protocol: TCP
+      name: http
+      appProtocol: http
+      port: 8002
+      targetPort: 8002

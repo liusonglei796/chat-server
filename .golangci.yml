@@ -12,7 +12,6 @@ issues:
   exclude-files:
     - ".*_gen\\.go$"
   exclude-rules:
-    # 测试用例常包含连续流程和断言，放宽圈复杂度与常量检测
     - path: _test\.go
       linters:
         - gocyclo
@@ -22,18 +21,15 @@ issues:
 linters:
   disable-all: true
   enable:
-    # 语法与正确性（govet 由原生 go vet 执行）
     - ineffassign
     - copyloopvar
 
-    # 规范与风格
     - revive
     - misspell
     - asciicheck
     - bidichk
     - dupword
 
-    # 复杂度与常量优化
     - gocyclo
     - goconst
 

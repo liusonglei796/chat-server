@@ -1,9 +1,11 @@
-    /* ==================== Config ==================== */
     const API_BASE = window.__API_BASE__ || window.location.origin;
     function wsBaseUrl() {
       if (window.__WS_BASE__) return window.__WS_BASE__;
       const p = location.protocol === 'https:' ? 'wss:' : 'ws:';
       return p + '//' + location.host;
+    }
+    function wsHttpBaseUrl() {
+      return wsBaseUrl().replace(/^ws(s?):/i, 'http$1:');
     }
     function avatarUrl(a) {
       if (!a) return '';
@@ -31,23 +33,155 @@
       return d.getHours().toString().padStart(2, '0') + ':' + d.getMinutes().toString().padStart(2, '0');
     }
 
-    // Step 1.1: 生成高唯一性客户端幂等键
-    // 来源: 浏览器加密随机源或时间戳与随机数
-    // 用于: Step 1.3 为写请求头及服务层提供防重凭据
     function genIdempotencyKey() {
       if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
       return 'idemp-' + Date.now() + '-' + Math.random().toString(36).substring(2, 11);
     }
 
-    // Step 1.2: 计算具备 Full Jitter 随机抖动的指数退避重试延迟
-    // 来源: 当前重试轮次 retryCount 及基础延迟 baseDelay
-    // 用于: Step 1.3 在网络故障与 5xx 场景下次重试前的休眠等待
+    // Per-runtime tab ID kept strictly in memory so duplicated tabs generate a new ID.
+    const TAB_ID = genIdempotencyKey();
+    const ACTIVE_TABS_KEY = 'chat_server_active_tabs';
+    const TAB_CHANNEL_NAME = 'chat_server_single_session';
+
+    const TokenStore = {
+      getAccessToken() {
+        try {
+          const tok = sessionStorage.getItem('access_token');
+          return tok && tok !== 'undefined' ? tok : null;
+        } catch {
+          return null;
+        }
+      },
+      getRefreshToken() {
+        try {
+          const rtok = sessionStorage.getItem('refresh_token');
+          return rtok && rtok !== 'undefined' ? rtok : null;
+        } catch {
+          return null;
+        }
+      },
+      setAccessToken(tok) {
+        try {
+          if (tok && tok !== 'undefined') sessionStorage.setItem('access_token', tok);
+        } catch { }
+      },
+      setTokens(tok, rtok) {
+        try {
+          if (tok && tok !== 'undefined') sessionStorage.setItem('access_token', tok);
+          if (rtok && rtok !== 'undefined') sessionStorage.setItem('refresh_token', rtok);
+        } catch { }
+      },
+      clear() {
+        try {
+          sessionStorage.removeItem('access_token');
+          sessionStorage.removeItem('refresh_token');
+        } catch { }
+      },
+      cleanupLegacyLocalTokens() {
+        try {
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('refresh_token');
+        } catch { }
+      },
+      parseClaims(tok) {
+        if (!tok || typeof tok !== 'string') return null;
+        const parts = tok.split('.');
+        if (parts.length < 2) return null;
+        try {
+          const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+          const pad = b64.length % 4 ? b64 + '='.repeat(4 - (b64.length % 4)) : b64;
+          const bin = atob(pad);
+          const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+          const json = typeof TextDecoder !== 'undefined' ? new TextDecoder().decode(bytes) : decodeURIComponent(escape(bin));
+          return JSON.parse(json);
+        } catch {
+          return null;
+        }
+      },
+      parseTokenId(tok) {
+        return this.parseClaims(tok)?.token_id || '';
+      },
+    };
+
+    const TabSession = {
+      channel: null,
+      onConflict: null,
+      init(onConflict) {
+        this.onConflict = onConflict;
+        if (typeof BroadcastChannel !== 'undefined' && !this.channel) {
+          try {
+            this.channel = new BroadcastChannel(TAB_CHANNEL_NAME);
+            this.channel.onmessage = (e) => {
+              const msg = e?.data;
+              if (msg?.type === 'session_claimed' && msg.userId && msg.tabId && msg.tabId !== TAB_ID) {
+                this.onConflict?.(msg);
+              }
+            };
+          } catch { }
+        }
+        if (typeof window !== 'undefined') {
+          window.addEventListener('storage', (e) => {
+            if (e.key !== ACTIVE_TABS_KEY || !e.newValue) return;
+            try {
+              const map = JSON.parse(e.newValue);
+              if (!map || typeof map !== 'object') return;
+              for (const [userId, entry] of Object.entries(map)) {
+                if (entry?.tabId && entry.tabId !== TAB_ID) {
+                  this.onConflict?.({ type: 'session_claimed', userId, tabId: entry.tabId, tokenId: entry.tokenId || '' });
+                }
+              }
+            } catch { }
+          });
+        }
+      },
+      _readMap() {
+        try {
+          const raw = localStorage.getItem(ACTIVE_TABS_KEY);
+          if (!raw) return {};
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch {
+          return {};
+        }
+      },
+      _writeMap(map) {
+        try {
+          localStorage.setItem(ACTIVE_TABS_KEY, JSON.stringify(map));
+        } catch { }
+      },
+      claim(userId, tokenId) {
+        if (!userId) return;
+        const map = this._readMap();
+        map[userId] = { tabId: TAB_ID, tokenId: tokenId || '', ts: Date.now(), nonce: Math.random() };
+        this._writeMap(map);
+        if (this.channel) {
+          try {
+            this.channel.postMessage({ type: 'session_claimed', userId, tokenId: tokenId || '', tabId: TAB_ID });
+          } catch { }
+        }
+      },
+      isOwner(userId) {
+        if (!userId) return true;
+        const map = this._readMap();
+        const entry = map[userId];
+        if (!entry || !entry.tabId) return true;
+        return entry.tabId === TAB_ID;
+      },
+      release(userId) {
+        if (!userId) return;
+        const map = this._readMap();
+        if (map[userId]?.tabId === TAB_ID) {
+          delete map[userId];
+          this._writeMap(map);
+        }
+      },
+    };
+
     function calculateRetryDelay(retryCount, baseDelay = 150, maxDelay = 2500) {
       const exponential = Math.min(maxDelay, baseDelay * Math.pow(2, retryCount));
       return Math.floor(Math.random() * exponential);
     }
 
-    /* ==================== GapHoldingBuffer (时序空洞暂存与自愈队列) ==================== */
     class GapHoldingBuffer {
       constructor(initialSeq, onRelease) {
         this.lastContinuousSeq = Number(initialSeq || 0);
@@ -74,7 +208,7 @@
           return true;
         }
         if (seq <= this.lastContinuousSeq) {
-          return false; // 重复或已展示历史消息
+          return false;
         }
         if (seq === this.lastContinuousSeq + 1) {
           this.lastContinuousSeq = seq;
@@ -82,7 +216,7 @@
           this.drain();
           return true;
         }
-        // 发现时序空洞断层 (如期望 lastContinuousSeq+1，收到更高 seq)
+
         this.pendingQueue.set(seq, msg);
         return false;
       }
@@ -110,56 +244,50 @@
       }
     }
 
-    /* ==================== API Client ==================== */
     const api = {
-      // Step 1.3: 执行具备多领域分级重试与幂等保障的 HTTP 请求
-      // 来源: 业务触发的目标 path、请求配置 opts 及当前重试计数 retryCount
-      // 用于: 向边缘网关 Envoy / 微服务发送请求，并在遇到瞬态网络异常时自愈重试
+
       async req(path, opts = {}, retryCount = 0) {
-        // Step 1.3.1: 确定业务领域及对应的重试策略 (Domain-Specific Retry Strategy)
-        // 来源: 请求路径 path
-        // 用于: 限制最大重试次数与超时时间，防止安全敏感操作盲目重试
+
         let maxRetries = 2;
         let timeoutMs = 8000;
         let allowAutoRetry = true;
 
         if (path.startsWith('/auth/login') || path.startsWith('/auth/refresh')) {
-          // 安全鉴权领域：严格反幂等，严禁自动静默重试，超时 5 秒
+
           maxRetries = 0;
           timeoutMs = 5000;
           allowAutoRetry = false;
         } else if (path.startsWith('/messages/send')) {
-          // IM 消息发送领域：允许 2 次静默重试，超时 6 秒
+
           maxRetries = 2;
           timeoutMs = 6000;
-        } else if (path.startsWith('/groups') || path.startsWith('/friends/apply')) {
-          // 资源创建与审批领域：允许 2 次重试，超时 8 秒
+        } else if (path.startsWith('/groups') || path.startsWith('/friends/applies')) {
+
           maxRetries = 2;
           timeoutMs = 8000;
         }
 
+        if (!path.startsWith('/auth/login') && !path.startsWith('/auth/register') && !App.verifyTabOwnership()) {
+          throw new Error('您的账号在其他地方登录');
+        }
+
         const headers = { 'Content-Type': 'application/json' };
-        const tok = localStorage.getItem('access_token');
+        const tok = TokenStore.getAccessToken();
         if (tok) headers.Authorization = 'Bearer ' + tok;
         const method = (opts.method || 'GET').toUpperCase();
 
-        // 统一注入 grpc-timeout 请求头（如 5000m、6000m、8000m），透传给 Envoy 与下游微服务
         headers['grpc-timeout'] = `${timeoutMs}m`;
 
-        // 仅对非安全敏感的写操作注入 X-Idempotency-Key；若重试则严格沿用第一次生成的 key
         if (method !== 'GET' && method !== 'HEAD' && !path.startsWith('/auth/login') && !opts.headers?.['X-Idempotency-Key']) {
           headers['X-Idempotency-Key'] = genIdempotencyKey();
         }
         const fullHeaders = { ...headers, ...opts.headers };
 
-        // 设置单次请求超时 AbortController
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
         try {
-          // Step 1.3.2: 发起真实网络调用
-          // 来源: 拼装好的全量 headers、序列化后的 body 及 abort signal
-          // 用于: 接收网关或微服务返回的 Response
+
           const res = await fetch(API_BASE + path, {
             ...opts,
             headers: fullHeaders,
@@ -168,20 +296,27 @@
           });
           clearTimeout(timeoutId);
 
-          // 1. 401 鉴权失效（非认证接口）尝试刷新一次 Token
           if (res.status === 401 && !path.startsWith('/auth/')) {
-            await this.refresh();
-            return this.req(path, { ...opts, headers: fullHeaders }, retryCount);
+            let errData = null;
+            try { errData = await res.json(); } catch (_) {}
+            const msg = errData?.message || errData?.msg || '';
+            if (msg.includes('其他地方登录') || !TokenStore.getRefreshToken()) {
+              App.forceLogout(msg || '登录已过期，请重新登录', 'error');
+              throw new Error(msg || '登录已过期，请重新登录');
+            }
+            await this.refresh(msg);
+            const refreshedHeaders = { ...fullHeaders };
+            const refreshedTok = TokenStore.getAccessToken();
+            if (refreshedTok) refreshedHeaders.Authorization = 'Bearer ' + refreshedTok;
+            return this.req(path, { ...opts, headers: refreshedHeaders }, retryCount);
           }
 
-          // 2. HTTP 4xx 客户端错误（除 429 限流外）：重试必败，立即中断抛出异常
           if (res.status >= 400 && res.status < 500 && res.status !== 429) {
             let errData = null;
             try { errData = await res.json(); } catch (_) {}
             throw new Error(errData?.message || errData?.msg || ('客户端请求错误 HTTP ' + res.status));
           }
 
-          // 3. HTTP 429 限流处理
           if (res.status === 429) {
             if (allowAutoRetry && retryCount < maxRetries) {
               const retryAfter = parseInt(res.headers.get('Retry-After') || '1', 10);
@@ -192,7 +327,6 @@
             throw new Error('操作过于频繁，请稍候再试');
           }
 
-          // 4. HTTP 5xx 服务端错误：在重试配额内执行 Full Jitter 退避重试
           if (res.status >= 500) {
             if (allowAutoRetry && retryCount < maxRetries) {
               const delay = calculateRetryDelay(retryCount);
@@ -206,29 +340,28 @@
 
           const data = await res.json();
 
-          // 5. 业务处理成功 (兼容 Envoy 原生 JSON 与 Gin {code:1000, data} 包装信封)
           if (data.code === 1000) return data.data;
           if (data.code === undefined && !data.error && !data.message) return data;
 
-          // 6. 业务级瞬态服务繁忙 (1005)：在配额内允许重试
           if (data.code === 1005 && allowAutoRetry && retryCount < maxRetries) {
             const delay = calculateRetryDelay(retryCount);
             await new Promise(r => setTimeout(r, delay));
             return this.req(path, { ...opts, headers: fullHeaders }, retryCount + 1);
           }
 
-          // 7. 业务状态码 1006 未授权（非认证接口）：刷新 Token
           if (data.code === 1006 && !path.startsWith('/auth/')) {
-            await this.refresh();
-            return this.req(path, { ...opts, headers: fullHeaders }, retryCount);
+            await this.refresh(data.msg);
+            const refreshedHeaders = { ...fullHeaders };
+            const refreshedTok = TokenStore.getAccessToken();
+            if (refreshedTok) refreshedHeaders.Authorization = 'Bearer ' + refreshedTok;
+            return this.req(path, { ...opts, headers: refreshedHeaders }, retryCount);
           }
 
-          // 8. 具体业务逻辑报错 (1001 参数错误, 1002 已存在, 1004 凭据错误等)：立即中断
           throw new Error(data.msg || '业务处理失败');
 
         } catch (err) {
           clearTimeout(timeoutId);
-          // 判定是否属于网络中断或超时
+
           const isNetworkError = err instanceof TypeError;
           const isTimeout = err.name === 'AbortError';
 
@@ -243,26 +376,29 @@
           throw err;
         }
       },
-      async refresh() {
-        const rt = localStorage.getItem('refresh_token');
-        if (!rt) { App.logout(); throw new Error('登录已过期'); }
+      async refresh(fallbackMsg = '') {
+        const rt = TokenStore.getRefreshToken();
+        const errMsg = fallbackMsg || '登录已过期，请重新登录';
+        if (!rt) { App.forceLogout(errMsg, 'error'); throw new Error(errMsg); }
         try {
           const res = await fetch(API_BASE + '/auth/refresh', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ refresh_token: rt }),
           });
-          const d = await res.json();
-          if (d.code === 1000) {
-            localStorage.setItem('access_token', d.data.access_token);
-            return d.data.access_token;
-          } else if (d.access_token) {
-            localStorage.setItem('access_token', d.access_token);
-            return d.access_token;
+          if (res.ok) {
+            const d = await res.json();
+            if (d.code === 1000 && d.data?.access_token) {
+              TokenStore.setAccessToken(d.data.access_token);
+              return d.data.access_token;
+            } else if (d.access_token) {
+              TokenStore.setAccessToken(d.access_token);
+              return d.access_token;
+            }
           }
         } catch { }
-        App.logout();
-        throw new Error('登录已过期，请重新登录');
+        App.forceLogout(errMsg, 'error');
+        throw new Error(errMsg);
       },
       login(username, password) {
         return this.req('/auth/login', { method: 'POST', body: { username, password } });
@@ -270,19 +406,31 @@
       register(username, password) {
         return this.req('/auth/register', { method: 'POST', body: { username, password } });
       },
-      logout() { return this.req('/auth/logout', { method: 'POST' }).catch(() => { }); },
+      logout() { return this.req('/auth/logout', { method: 'POST', body: {} }).catch(() => { }); },
       getUserInfo() { return this.req('/user/info'); },
       updateUserInfo(data) { return this.req('/user/info', { method: 'PUT', body: { uuid: App.me.uuid, ...data } }); },
       uploadAvatar(file) {
         return new Promise(async (resolve, reject) => {
+          if (!App.verifyTabOwnership()) {
+            reject(new Error('您的账号在其他地方登录'));
+            return;
+          }
           const fd = new FormData();
           fd.append('avatar', file);
           try {
             const res = await fetch(API_BASE + '/upload/avatar', {
               method: 'POST',
-              headers: { Authorization: 'Bearer ' + localStorage.getItem('access_token') },
+              headers: { Authorization: 'Bearer ' + (TokenStore.getAccessToken() || '') },
               body: fd,
             });
+            if (res.status === 401) {
+              let errData = null;
+              try { errData = await res.json(); } catch (_) {}
+              const msg = errData?.message || errData?.msg || '您的账号在其他地方登录';
+              App.forceLogout(msg, 'error');
+              reject(new Error(msg));
+              return;
+            }
             const d = await res.json();
             if (d.code === 1000) resolve(d.data);
             else reject(new Error(d.msg || '上传失败'));
@@ -300,7 +448,7 @@
           }));
         });
       },
-      addFriend(friendId) { return this.req('/friends/apply', { method: 'POST', body: { friend_id: friendId } }); },
+      addFriend(friendId) { return this.req('/friends/applies', { method: 'POST', body: { friend_id: friendId } }); },
       deleteFriend(friendId) { return this.req('/friends?friend_id=' + encodeURIComponent(friendId), { method: 'DELETE' }); },
       getGroups() { return this.req('/groups/joined'); },
       createGroup(name) { return this.req('/groups', { method: 'POST', body: { group_name: name } }); },
@@ -315,26 +463,35 @@
       },
     };
 
-    /* ==================== WebSocket ==================== */
+    const WS_MAX_FRAME_BYTES = 32768;
+    const utf8ByteLen = (s) => (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s).length : new Blob([s]).size);
+
     const WS = {
-      conn: null, reconnectTimer: null, attempts: 0, maxAttempts: 10, hbTimer: null,
+      conn: null, reconnectTimer: null, attempts: 0, maxAttempts: 10, hbTimer: null, kicked: false,
       connect() {
-        if (this.conn) this.conn.close();
+        this.kicked = false;
+        if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+        if (this.conn) { this.conn.onclose = null; this.conn.close(); this.conn = null; }
         const uid = App.me?.uuid;
-        if (!uid) return;
-        const tok = localStorage.getItem('access_token');
-        if (!tok || tok === 'undefined') return;
-        this.conn = new WebSocket(wsBaseUrl() + '/ws?token=' + encodeURIComponent(tok));
-        this.conn.onopen = () => {
+        if (!uid || !App.verifyTabOwnership()) return;
+        const tok = TokenStore.getAccessToken();
+        if (!tok) return;
+        const ws = new WebSocket(wsBaseUrl() + '/ws?token=' + encodeURIComponent(tok));
+        ws._hadOpened = false;
+        this.conn = ws;
+        ws.onopen = () => {
+          if (this.conn !== ws) return;
+          ws._hadOpened = true;
           this.attempts = 0;
           this.startHB();
           App.setStatus('已连接');
           App.onReconnected();
         };
-        this.conn.onmessage = (e) => {
+        ws.onmessage = (e) => {
+          if (this.conn !== ws) return;
           try {
             const d = JSON.parse(e.data);
-            if (d.type === 'kick') { App.showToast('您的账号在其他地方登录', 'error'); App.logout(); return; }
+            if (d.type === 'kick') { WS.handleKicked(d.reason || '您的账号在其他地方登录'); return; }
             if (d.action === 'pong') return;
             if (d.type === 'error') {
               if (d.client_msg_id && WS.ackRejectCallbacks?.[d.client_msg_id]) {
@@ -354,8 +511,60 @@
             if (d.content || d.send_id) App.onIncoming(d);
           } catch { }
         };
-        this.conn.onclose = () => { this.stopHB(); App.setStatus('已断开'); this.reconnect(); };
-        this.conn.onerror = () => { };
+        ws.onclose = (e) => {
+          if (this.conn !== ws) return;
+          this.stopHB();
+          App.setStatus('已断开');
+          if (this.kicked) return;
+          if (e && e.code === 4001) {
+            this.handleKicked(e.reason || '您的账号在其他地方登录');
+            return;
+          }
+          if (!App.verifyTabOwnership()) return;
+          if (!ws._hadOpened) {
+            this.checkAuthOnHandshakeFailure(ws);
+            return;
+          }
+          if (e && e.code === 1009) {
+            const msg = '消息过大（超过 32 KB 上限），连接已被服务端断开，正在自动重连';
+            const pendingRejects = Object.values(WS.ackRejectCallbacks || {});
+            WS.ackRejectCallbacks = {};
+            WS.ackCallbacks = {};
+            if (pendingRejects.length > 0) {
+              pendingRejects.forEach((rejectFn) => rejectFn(new Error(msg)));
+            } else {
+              App.showToast(msg, 'error');
+            }
+          }
+          this.reconnect();
+        };
+        ws.onerror = () => { };
+      },
+      async checkAuthOnHandshakeFailure(ws) {
+        if (this.kicked || this.conn !== ws) return;
+        const tok = TokenStore.getAccessToken();
+        if (!tok) return;
+        try {
+          const res = await fetch(API_BASE + '/user/info', {
+            headers: { Authorization: 'Bearer ' + tok },
+          });
+          if (this.kicked || this.conn !== ws) return;
+          if (res.status === 401) {
+            let errData = null;
+            try { errData = await res.json(); } catch (_) {}
+            this.handleKicked(errData?.message || errData?.msg || '您的账号在其他地方登录');
+            return;
+          }
+        } catch { }
+        if (!this.kicked && this.conn === ws) {
+          this.reconnect();
+        }
+      },
+      handleKicked(reason) {
+        if (this.kicked) return;
+        this.kicked = true;
+        this.disconnect();
+        App.forceLogout(reason || '您的账号在其他地方登录', 'error');
       },
       sync(targetId, afterSeq = 0, limit = 50) {
         return this.send({
@@ -367,26 +576,35 @@
         });
       },
       send(d) {
+        if (!App.verifyTabOwnership()) return false;
         if (this.conn && this.conn.readyState === WebSocket.OPEN) { this.conn.send(JSON.stringify(d)); return true; }
         return false;
       },
       startHB() { this.stopHB(); this.hbTimer = setInterval(() => { if (this.conn?.readyState === 1) this.conn.send(JSON.stringify({ action: 'ping' })); }, 30000); },
       stopHB() { if (this.hbTimer) { clearInterval(this.hbTimer); this.hbTimer = null; } },
       reconnect() {
+        if (this.kicked || !App.verifyTabOwnership()) return;
         if (this.attempts >= this.maxAttempts) { App.setStatus('连接失败'); return; }
         this.attempts++;
-        this.reconnectTimer = setTimeout(() => { if (localStorage.getItem('access_token')) this.connect(); }, Math.min(1000 * Math.pow(2, this.attempts), 30000));
+        this.reconnectTimer = setTimeout(() => {
+          if (!this.kicked && TokenStore.getAccessToken() && App.verifyTabOwnership()) this.connect();
+        }, Math.min(1000 * Math.pow(2, this.attempts), 30000));
       },
       disconnect() {
         this.stopHB();
+        this.attempts = 0;
         if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-        if (this.conn) { this.conn.close(); this.conn = null; }
+        if (this.conn) {
+          this.conn.onclose = null;
+          this.conn.close();
+          this.conn = null;
+        }
       },
     };
 
-    /* ==================== App ==================== */
     const App = {
       me: null,
+      sessionClaimed: false,
       session: null,
       sessions: [],
       friends: [],
@@ -396,7 +614,21 @@
       hasMore: true,
       loadingMsgs: false,
 
+      verifyTabOwnership() {
+        if (this.me?.uuid && this.sessionClaimed && !TabSession.isOwner(this.me.uuid)) {
+          this.forceLogout('您的账号在其他地方登录', 'error');
+          return false;
+        }
+        return true;
+      },
+
       async init() {
+        TokenStore.cleanupLegacyLocalTokens();
+        TabSession.init((msg) => {
+          if (this.me?.uuid && msg.userId === this.me.uuid && msg.tabId !== TAB_ID) {
+            this.forceLogout('您的账号在其他地方登录', 'error');
+          }
+        });
         if (typeof document !== 'undefined') {
           document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
@@ -404,19 +636,41 @@
             }
           });
         }
-        const tok = localStorage.getItem('access_token');
+        if (typeof window !== 'undefined') {
+          window.addEventListener('pageshow', (e) => {
+            if (e.persisted && this.me?.uuid) {
+              this.verifyTabOwnership();
+            }
+          });
+          window.addEventListener('pagehide', () => {
+            if (this.me?.uuid) {
+              TabSession.release(this.me.uuid);
+            }
+          });
+        }
+        const tok = TokenStore.getAccessToken();
         if (tok) {
-          try { await this.loadMe(); this.showApp(); } catch { this.showLogin(); }
-        } else { this.showLogin(); }
+          try { await this.loadMe(); this.showApp(); } catch { TokenStore.clear(); this.showLogin(); }
+        } else {
+          TokenStore.clear();
+          this.showLogin();
+        }
       },
 
-      showLogin() {
+      showLogin(clearError = true) {
         document.getElementById('login-page').style.display = 'flex';
         document.getElementById('app-page').style.display = 'none';
         document.getElementById('login-form').classList.remove('hidden');
         document.getElementById('register-form').classList.add('hidden');
         document.getElementById('register-link').classList.add('hidden');
         document.getElementById('auth-subtitle').textContent = '登录以开始聊天';
+        if (clearError) {
+          const errEl = document.getElementById('login-error');
+          if (errEl) {
+            errEl.textContent = '';
+            errEl.classList.remove('show');
+          }
+        }
       },
 
       showRegister() {
@@ -430,6 +684,8 @@
       showApp() {
         document.getElementById('login-page').style.display = 'none';
         document.getElementById('app-page').style.display = 'block';
+        this.sessionClaimed = true;
+        TabSession.claim(this.me?.uuid, TokenStore.parseTokenId(TokenStore.getAccessToken()));
         this.updateSidebar();
         this.loadSessions();
         this.loadFriends();
@@ -452,7 +708,6 @@
         document.getElementById('sidebar-username').textContent = this.me.nickname || '用户';
       },
 
-      /* --- Auth --- */
       async login() {
         const username = document.getElementById('login-username').value.trim();
         const pwd = document.getElementById('login-password').value;
@@ -463,11 +718,11 @@
         if (!username || !pwd) { errEl.textContent = '请输入用户名和密码'; errEl.classList.add('show'); return; }
         btn.disabled = true; btnText.classList.add('hidden'); spinner.classList.remove('hidden'); errEl.classList.remove('show');
         try {
+          WS.disconnect();
           const d = await api.login(username, pwd);
           const tok = d.accessToken || d.access_token;
           const rtok = d.refreshToken || d.refresh_token;
-          localStorage.setItem('access_token', tok);
-          localStorage.setItem('refresh_token', rtok);
+          TokenStore.setTokens(tok, rtok);
           this.me = { uuid: d.uuid, nickname: d.nickname, telephone: d.telephone, avatar: d.avatar, email: d.email, signature: d.signature, birthday: d.birthday };
           this.showApp();
           this.showToast('登录成功', 'success');
@@ -490,21 +745,62 @@
         btn.disabled = true; btnText.classList.add('hidden'); spinner.classList.remove('hidden'); errEl.classList.remove('show');
         try {
           const d = await api.register(username, pwd);
-          localStorage.setItem('access_token', d.access_token);
-          localStorage.setItem('refresh_token', d.refresh_token);
-          this.me = { uuid: d.uuid, nickname: d.nickname, telephone: d.telephone, avatar: d.avatar, email: d.email, signature: d.signature, birthday: d.birthday };
-          this.showApp();
-          this.showToast('注册成功', 'success');
+          const tok = d.accessToken || d.access_token;
+          const rtok = d.refreshToken || d.refresh_token;
+          if (tok) {
+            TokenStore.setTokens(tok, rtok);
+            this.me = { uuid: d.uuid, nickname: d.nickname, telephone: d.telephone, avatar: d.avatar, email: d.email, signature: d.signature, birthday: d.birthday };
+            this.showApp();
+            this.showToast('注册成功', 'success');
+          } else {
+            this.showLogin();
+            document.getElementById('login-username').value = username;
+            document.getElementById('register-password').value = '';
+            document.getElementById('register-confirm').value = '';
+            this.showToast('注册成功，请登录', 'success');
+          }
         } catch (e) { errEl.textContent = e.message || '注册失败'; errEl.classList.add('show'); }
         finally { btn.disabled = false; btnText.classList.remove('hidden'); spinner.classList.add('hidden'); }
       },
 
+      clearLocalSession(msg, type) {
+        const pendingRejects = Object.values(WS.ackRejectCallbacks || {});
+        WS.ackCallbacks = {};
+        WS.ackRejectCallbacks = {};
+        pendingRejects.forEach((rejectFn) => {
+          try { rejectFn(new Error(msg || '会话已结束')); } catch { }
+        });
+        WS.disconnect();
+        const prevUid = this.me?.uuid;
+        if (prevUid) {
+          TabSession.release(prevUid);
+        }
+        TokenStore.clear();
+        this.sessionClaimed = false;
+        this.me = null; this.session = null; this.sessions = []; this.friends = []; this.groups = []; this.msgs = [];
+        this.pendingMessages = {}; this.gapBuffers = null;
+        this.showLogin(type !== 'error');
+        if (type === 'error' && msg) {
+          const errEl = document.getElementById('login-error');
+          if (errEl) {
+            errEl.textContent = msg;
+            errEl.classList.add('show');
+          }
+        }
+        this.showToast(msg, type);
+      },
+
+      forceLogout(msg = '您的账号在其他地方登录', type = 'error') {
+        const hasActiveSession = Boolean(this.me || this.sessionClaimed || TokenStore.getAccessToken());
+        if (!hasActiveSession) return;
+        this.clearLocalSession(msg, type);
+      },
+
       async logout() {
-        // 1. 先调用 WebSocket 登出（此时 Token 还有效）
-        const tok = localStorage.getItem('access_token');
+        const tok = TokenStore.getAccessToken();
         if (tok) {
           try {
-            await fetch(wsBaseUrl() + '/ws/logout', {
+            await fetch(wsHttpBaseUrl() + '/ws/logout', {
               method: 'POST',
               headers: { 'Authorization': 'Bearer ' + tok }
             });
@@ -513,19 +809,11 @@
           }
         }
 
-        // 2. 再调用 HTTP 登出使 Token 失效
         try { await api.logout(); } catch { }
 
-        // 3. 清理本地状态
-        WS.disconnect();
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        this.me = null; this.session = null; this.sessions = []; this.friends = []; this.groups = []; this.msgs = [];
-        this.showLogin();
-        this.showToast('已退出登录', 'info');
+        this.clearLocalSession('已退出登录', 'info');
       },
 
-      /* --- Profile --- */
       showProfile() {
         if (!this.me) return;
         const av = document.getElementById('profile-avatar');
@@ -568,7 +856,6 @@
         input.value = '';
       },
 
-      /* --- Tabs --- */
       switchTab(tab) {
         document.querySelectorAll('.sidebar-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
         ['sessions', 'friends', 'groups'].forEach(t => {
@@ -576,7 +863,6 @@
         });
       },
 
-      /* --- Sessions --- */
       async loadSessions() {
         try {
           const [direct, group] = await Promise.all([api.getDirectSessions(), api.getGroupSessions()]);
@@ -603,7 +889,6 @@
       },
       filterSessions(v) { this.renderSessions(v); },
 
-      /* --- Friends --- */
       async loadFriends() {
         try { this.friends = await api.getFriendList() || []; this.renderFriends(); } catch (e) { console.error('loadFriends:', e); }
       },
@@ -618,9 +903,7 @@
             '<button class="btn btn-secondary btn-sm" onclick="App.removeFriend(\'' + esc(f.friend_id) + '\')">删除</button></div></div>';
         }).join('');
       },
-      // Step 2.1: 按钮 Loading 与防连击状态执行器
-      // 来源: 用户交互触发的按钮元素 btn 及异步业务闭包 fn
-      // 用于: 在请求周期内锁定按钮防连击并渲染转圈 Spinner，结束后安全恢复状态
+
       async withButtonLoading(btn, fn, loadingText = '处理中...') {
         const targetBtn = btn || (window.event?.target && window.event.target.tagName === 'BUTTON' ? window.event.target : null);
         if (!targetBtn) {
@@ -640,9 +923,6 @@
         }
       },
 
-      // Step 2.2: 申请添加好友 (锁定按钮防连击，失败保留输入)
-      // 来源: 输入框 #add-friend-input
-      // 用于: 调用 api.addFriend 发起好友申请
       async addFriend(btn) {
         const input = document.getElementById('add-friend-input');
         const v = input ? input.value.trim() : '';
@@ -654,7 +934,7 @@
             this.showToast('好友申请已发送', 'success');
             this.loadFriends();
           } catch (e) {
-            // 失败时保留输入框文本，方便用户重试
+
             this.showToast(e.message || '申请发送失败，请重试', 'error');
           }
         }, '提交中...');
@@ -665,7 +945,6 @@
         catch (e) { this.showToast(e.message || '删除失败', 'error'); }
       },
 
-      /* --- Groups --- */
       async loadGroups() {
         try { this.groups = await api.getGroups() || []; this.renderGroups(); } catch (e) { console.error('loadGroups:', e); }
       },
@@ -680,9 +959,6 @@
         }).join('');
       },
 
-      // Step 2.3: 创建群组 (锁定等待模式，防止网络抖动重复创建重影群)
-      // 来源: 输入框 #create-group-input
-      // 用于: 调用 api.createGroup 创建群组
       async createGroup(btn) {
         const input = document.getElementById('create-group-input');
         const v = input ? input.value.trim() : '';
@@ -695,13 +971,12 @@
             this.loadGroups();
             this.loadSessions();
           } catch (e) {
-            // 失败时保留已输入的群名称，弹出友好错误提示
+
             this.showToast(e.message || '群组创建超时，请点击重试', 'error');
           }
         }, '创建中...');
       },
 
-      /* --- Chat --- */
       async openSession(sessionId, type, targetId, name, avatar) {
         this.session = { sessionId, type, targetId, name, avatar };
         document.getElementById('chat-empty').style.display = 'none';
@@ -737,7 +1012,6 @@
             this.msgPage++;
             if (data.length < 20) this.hasMore = false;
 
-            // 同步维护内存消息列表与 GapHoldingBuffer 水位
             for (const m of data) {
               if (!this.msgs.some(existing => (m.seq_id && existing.seq_id === m.seq_id) || (m.client_msg_id && existing.client_msg_id === m.client_msg_id))) {
                 this.msgs.push(m);
@@ -754,9 +1028,6 @@
         finally { this.loadingMsgs = false; }
       },
 
-      // Step 2.4: 渲染聊天单条消息 (支持发送中转圈与失败红感叹号)
-      // 来源: 历史记录或乐观发送消息对象 m
-      // 用于: 动态生成带交互状态的聊天气泡 HTML
       renderMsg(m) {
         const self = m.send_id === this.me.uuid;
         const av = m.send_avatar;
@@ -771,7 +1042,6 @@
         const avHtml = av ? '<img src="' + avatarUrl(av) + '" alt="">' : sender.charAt(0).toUpperCase();
         const senderHtml = !self && this.session?.type === 'group' ? '<div class="message-sender">' + esc(sender) + '</div>' : '';
 
-        // 发送状态指示器：发送中展示微型 Spinner，失败展示红色感叹号
         let statusHtml = '';
         if (m.client_msg_id && m.status === 'sending') {
           statusHtml = `<span class="msg-status sending" id="msg-status-${m.client_msg_id}" title="发送中..."></span>`;
@@ -784,17 +1054,37 @@
           '<div class="message-content">' + senderHtml + content + '<div class="message-time">' + fmtMsgTime(m.created_at) + statusHtml + '</div></div></div>';
       },
 
-      // Step 2.5: 发送聊天消息 (乐观更新，不锁定输入框，自动与手动重试协同)
-      // 来源: 输入框 #chat-input 的文本内容
-      // 用于: 消息先立即假上屏，随后异步通过 WS 或 HTTP 提交
+      buildWsMessagePayload(pending) {
+        return {
+          session_id: pending.sessionId,
+          type: pending.type,
+          content: pending.content,
+          send_id: this.me.uuid,
+          send_name: this.me.nickname,
+          send_avatar: this.me.avatar,
+          receive_id: pending.targetId,
+          client_msg_id: pending.client_msg_id,
+          timeout_ms: 4000,
+        };
+      },
+
       async sendMessage() {
         const input = document.getElementById('chat-input');
         const content = input ? input.value.trim() : '';
         if (!content || !this.session) return;
 
-        // Step 2.5.1: 生成全周期唯一消息防重标识 client_msg_id
-        // 来源: 时间戳与随机字符串
-        // 用于: 消息重试全生命周期幂等凭据
+        const previewBytes = utf8ByteLen(JSON.stringify(this.buildWsMessagePayload({
+          sessionId: this.session.sessionId,
+          type: 0,
+          content,
+          targetId: this.session.targetId,
+          client_msg_id: '0000000000000-0000000',
+        })));
+        if (previewBytes > WS_MAX_FRAME_BYTES) {
+          this.showToast(`消息过大（约 ${Math.ceil(previewBytes / 1024)} KB，超过 32 KB 上限），请精简或分段发送`, 'error');
+          return;
+        }
+
         const client_msg_id = Date.now() + '-' + Math.random().toString(36).substring(2, 9);
         this.pendingMessages = this.pendingMessages || {};
         this.pendingMessages[client_msg_id] = {
@@ -805,7 +1095,6 @@
           client_msg_id,
         };
 
-        // Step 2.5.2: 乐观渲染上屏 (附带 status: 'sending')，清空输入框，输入框绝不禁用
         const c = document.getElementById('chat-messages');
         c.insertAdjacentHTML('beforeend', this.renderMsg({
           send_id: this.me.uuid,
@@ -823,13 +1112,9 @@
           this.autoResizeInput(input);
         }
 
-        // Step 2.5.3: 异步分发发送流程
         this.dispatchMessage(client_msg_id);
       },
 
-      // Step 2.6: 异步派发消息 (WebSocket 优先，HTTP 兜底并自动退避重试)
-      // 来源: Step 2.5 生成的 client_msg_id
-      // 用于: 执行实际网络调用，成功则清除转圈，失败则挂载红感叹号
       async dispatchMessage(client_msg_id) {
         const pending = this.pendingMessages?.[client_msg_id];
         if (!pending) return;
@@ -843,17 +1128,12 @@
         }
 
         try {
-          const wsSent = WS.send({
-            session_id: pending.sessionId,
-            type: pending.type,
-            content: pending.content,
-            send_id: this.me.uuid,
-            send_name: this.me.nickname,
-            send_avatar: this.me.avatar,
-            receive_id: pending.targetId,
-            client_msg_id,
-            timeout_ms: 4000,
-          });
+          const wsPayload = this.buildWsMessagePayload(pending);
+          const wsBytes = utf8ByteLen(JSON.stringify(wsPayload));
+          if (WS.conn && WS.conn.readyState === WebSocket.OPEN && wsBytes > WS_MAX_FRAME_BYTES) {
+            throw new Error(`消息过大（约 ${Math.ceil(wsBytes / 1024)} KB，超过 32 KB 上限），请精简或分段发送`);
+          }
+          const wsSent = WS.send(wsPayload);
 
           if (wsSent) {
             await new Promise((resolve, reject) => {
@@ -874,7 +1154,7 @@
               };
             });
           } else {
-            // WS 未连接时使用 HTTP POST 兜底，传递完全相同的 client_msg_id
+
             await api.req('/messages/send', {
               method: 'POST',
               body: {
@@ -893,24 +1173,21 @@
             });
           }
 
-          // 成功处理：清除 loading 指示器与 pending 暂存
           if (statusEl) statusEl.remove();
           delete this.pendingMessages[client_msg_id];
         } catch (err) {
-          // 彻底失败：转为红色感叹号，绑定点击原地重试
+
+          const errMsg = err?.message || '消息发送失败';
           if (statusEl) {
             statusEl.className = 'msg-status failed';
-            statusEl.title = '发送失败，点击重试';
+            statusEl.title = `${errMsg}，点击重试`;
             statusEl.innerHTML = '&#9888;';
             statusEl.onclick = () => this.retryMessage(client_msg_id);
           }
-          this.showToast('消息发送失败，可点击红色感叹号重新发送', 'error');
+          this.showToast(err?.message ? errMsg : '消息发送失败，可点击红色感叹号重新发送', 'error');
         }
       },
 
-      // Step 2.7: 用户点击红感叹号手动重试
-      // 来源: 用户点击 #msg-status-${client_msg_id} 触发
-      // 用于: 复用原有 client_msg_id 再次尝试派发，防止重复生成消息
       retryMessage(client_msg_id) {
         this.dispatchMessage(client_msg_id);
       },
@@ -993,6 +1270,7 @@
       },
 
       onForegroundVisible() {
+        if (!this.me?.uuid || !this.verifyTabOwnership()) return;
         if (this.session?.targetId) {
           const buf = this.getOrCreateGapBuffer(this.session.targetId);
           this.syncSessionDelta(this.session.targetId, buf.getWatermark());
@@ -1009,7 +1287,6 @@
           }
         }
 
-        // 己方已乐观上屏的消息
         if (d.send_id === this.me?.uuid && d.client_msg_id) {
           const existing = this.msgs.find(m => m.client_msg_id === d.client_msg_id);
           if (existing && d.seq_id) {
@@ -1032,7 +1309,6 @@
         const buf = this.getOrCreateGapBuffer(targetId);
         const ok = buf.push(d);
 
-        // 若产生空洞断层 (如期望 5 却收到 8)，向服务端拉取增量差异进行自愈
         if (!ok && buf.hasGap()) {
           this.syncSessionDelta(targetId, buf.getWatermark());
         }
@@ -1041,7 +1317,6 @@
       autoResizeInput(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; },
       scrollBottom() { const c = document.getElementById('chat-messages'); requestAnimationFrame(() => { c.scrollTop = c.scrollHeight; }); },
 
-      /* --- Chat shortcuts --- */
       async chatWithFriend(fid, name, av) {
         try {
           try { await api.openSession(fid); } catch (_) {}
@@ -1058,13 +1333,11 @@
         } catch (e) { this.showToast('无法打开会话: ' + e.message, 'error'); }
       },
 
-      /* --- Status --- */
       setStatus(s) {
         const el = document.getElementById('chat-status');
         if (el && this.session?.type === 'direct') el.textContent = s;
       },
 
-      /* --- Image Preview --- */
       previewImg(url) {
         const o = document.createElement('div');
         o.className = 'image-preview-overlay';
@@ -1073,7 +1346,6 @@
         document.body.appendChild(o);
       },
 
-      /* --- Toast --- */
       showToast(msg, type = 'info') {
         const c = document.getElementById('toast-container');
         const t = document.createElement('div');
@@ -1085,7 +1357,6 @@
       },
     };
 
-    /* ==================== Events ==================== */
     document.getElementById('login-form').addEventListener('submit', e => { e.preventDefault(); App.login(); });
     document.getElementById('register-form').addEventListener('submit', e => { e.preventDefault(); App.register(); });
     document.getElementById('chat-messages').addEventListener('scroll', function () {
@@ -1093,5 +1364,4 @@
     });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') App.closeProfile(); });
 
-    /* ==================== Init ==================== */
     App.init();

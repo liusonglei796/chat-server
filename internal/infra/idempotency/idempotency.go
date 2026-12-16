@@ -4,13 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"time"
 
+	kerrors "github.com/go-kratos/kratos/v2/errors"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
-	"kama_chat_server/internal/infra/database"
-	"kama_chat_server/pkg/errorx"
-	"kama_chat_server/pkg/interceptor"
+	"chat_server/internal/infra/database"
+	"chat_server/internal/infra/dberr"
+	"chat_server/pkg/interceptor"
+)
+
+const (
+	DefaultProcessingLease = 30 * time.Second
+
+	defaultPersistTimeout = 3 * time.Second
 )
 
 var (
@@ -26,7 +36,6 @@ const (
 	StatusFail       Status = "FAIL"
 )
 
-// Record MySQL 幂等持久化记录表
 type Record struct {
 	ID             uint      `gorm:"primaryKey"`
 	UserID         string    `gorm:"size:64;not null;uniqueIndex:uk_idempotency"`
@@ -48,12 +57,63 @@ type Store interface {
 	Fail(ctx context.Context, recordID uint, err error) error
 }
 
-type GormStore struct {
-	db *gorm.DB
+type storeConfig struct {
+	processingLease time.Duration
+	now             func() time.Time
 }
 
-func NewGormStore(db *gorm.DB) Store {
-	return &GormStore{db: db}
+func defaultStoreConfig() storeConfig {
+	return storeConfig{
+		processingLease: DefaultProcessingLease,
+		now:             time.Now,
+	}
+}
+
+type StoreOption func(*storeConfig)
+
+func WithProcessingLease(d time.Duration) StoreOption {
+	return func(c *storeConfig) {
+		c.processingLease = d
+	}
+}
+
+func WithClock(now func() time.Time) StoreOption {
+	return func(c *storeConfig) {
+		if now != nil {
+			c.now = now
+		}
+	}
+}
+
+type GormStore struct {
+	db              *gorm.DB
+	processingLease time.Duration
+	now             func() time.Time
+}
+
+func NewGormStore(db *gorm.DB, opts ...StoreOption) Store {
+	cfg := defaultStoreConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return &GormStore{
+		db:              db,
+		processingLease: cfg.processingLease,
+		now:             cfg.now,
+	}
+}
+
+func (s *GormStore) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func isDuplicateKeyError(err error) bool {
+	return errors.Is(err, gorm.ErrDuplicatedKey) || dberr.IsDuplicateKey(err)
 }
 
 func (s *GormStore) Begin(ctx context.Context, userID, operation, key string) (*Record, error) {
@@ -62,55 +122,84 @@ func (s *GormStore) Begin(ctx context.Context, userID, operation, key string) (*
 		return nil, errors.New("idempotency database is nil")
 	}
 
-	var record Record
-	err := db.Where("user_id = ? AND operation = ? AND idempotency_key = ?", userID, operation, key).
-		First(&record).Error
-	if err == nil {
-		switch record.Status {
-		case StatusProcessing:
-			return nil, ErrProcessing
-		case StatusSuccess:
-			return &record, nil
-		case StatusFail:
-			if !record.Retryable {
+	const maxCreateRetries = 3
+	for attempt := 0; attempt < maxCreateRetries; attempt++ {
+		now := s.currentTime()
+
+		var record Record
+		err := db.Where("user_id = ? AND operation = ? AND idempotency_key = ?", userID, operation, key).
+			First(&record).Error
+		if err == nil {
+			switch record.Status {
+			case StatusProcessing:
+				if s.processingLease > 0 && !record.UpdatedAt.IsZero() {
+					cutoff := now.Add(-s.processingLease)
+					if !record.UpdatedAt.After(cutoff) {
+						res := db.Model(&Record{}).
+							Where(
+								"id = ? AND user_id = ? AND operation = ? AND idempotency_key = ? AND status = ? AND updated_at <= ?",
+								record.ID, userID, operation, key, StatusProcessing, cutoff,
+							).
+							Updates(map[string]interface{}{
+								"updated_at": now,
+							})
+						if res.Error != nil {
+							return nil, res.Error
+						}
+						if res.RowsAffected == 0 {
+							return nil, ErrProcessing
+						}
+						record.UpdatedAt = now
+						return &record, nil
+					}
+				}
+				return nil, ErrProcessing
+			case StatusSuccess:
+				return &record, nil
+			case StatusFail:
+				if !record.Retryable {
+					return &record, nil
+				}
+				res := db.Model(&Record{}).
+					Where("id = ? AND status = ? AND retryable = ?", record.ID, StatusFail, true).
+					Updates(map[string]interface{}{
+						"status":     StatusProcessing,
+						"updated_at": now,
+					})
+				if res.Error != nil {
+					return nil, res.Error
+				}
+				if res.RowsAffected == 0 {
+					return nil, ErrProcessing
+				}
+				record.Status = StatusProcessing
+				record.UpdatedAt = now
 				return &record, nil
 			}
-			now := time.Now()
-			res := db.Model(&Record{}).
-				Where("id = ? AND status = ? AND retryable = ?", record.ID, StatusFail, true).
-				Updates(map[string]interface{}{
-					"status":     StatusProcessing,
-					"updated_at": now,
-				})
-			if res.Error != nil {
-				return nil, res.Error
-			}
-			if res.RowsAffected == 0 {
-				return nil, ErrProcessing
-			}
-			record.Status = StatusProcessing
-			record.UpdatedAt = now
-			return &record, nil
+			return nil, ErrConflict
 		}
-		return nil, ErrConflict
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+
+		record = Record{
+			UserID:         userID,
+			Operation:      operation,
+			IdempotencyKey: key,
+			Status:         StatusProcessing,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		if err := db.Create(&record).Error; err != nil {
+			if isDuplicateKeyError(err) && attempt+1 < maxCreateRetries {
+				continue
+			}
+			return nil, err
+		}
+		return &record, nil
 	}
 
-	record = Record{
-		UserID:         userID,
-		Operation:      operation,
-		IdempotencyKey: key,
-		Status:         StatusProcessing,
-	}
-	if err := db.Create(&record).Error; err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			return s.Begin(ctx, userID, operation, key)
-		}
-		return nil, err
-	}
-	return &record, nil
+	return nil, ErrProcessing
 }
 
 func (s *GormStore) Complete(ctx context.Context, recordID uint, response []byte) error {
@@ -123,8 +212,9 @@ func (s *GormStore) Complete(ctx context.Context, recordID uint, response []byte
 	}
 	return db.Model(&Record{}).Where("id = ? AND status = ?", recordID, StatusProcessing).
 		Updates(map[string]interface{}{
-			"status":   StatusSuccess,
-			"response": response,
+			"status":     StatusSuccess,
+			"response":   response,
+			"updated_at": s.currentTime(),
 		}).Error
 }
 
@@ -144,7 +234,7 @@ func (s *GormStore) Fail(ctx context.Context, recordID uint, err error) error {
 			"retryable":  retryable,
 			"error_code": code,
 			"response":   resp,
-			"updated_at": time.Now(),
+			"updated_at": s.currentTime(),
 		}).Error
 }
 
@@ -152,31 +242,32 @@ func isRetryable(err error) (bool, int, string) {
 	if err == nil {
 		return true, 0, ""
 	}
-	var codeErr *errorx.CodeError
-	if errors.As(err, &codeErr) {
-		code := codeErr.Code
-		msg := codeErr.Msg
-		switch code {
-		case errorx.CodeInvalidParam,
-			errorx.CodeUserExist,
-			errorx.CodeUserNotExist,
-			errorx.CodeInvalidPassword,
-			errorx.CodeUnauthorized,
-			errorx.CodeForbidden,
-			errorx.CodeNotFound:
-			return false, code, msg
-		default:
-			// 5xx, CodeServerBusy, CodeTimeout, CodeDBError, CodeConflict, CodeTooManyRequests
-			return true, code, msg
-		}
-	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true, errorx.CodeTimeout, "请求超时"
+		return true, http.StatusGatewayTimeout, "请求超时"
 	}
-	return false, errorx.CodeServerBusy, err.Error()
+	var ke *kerrors.Error
+	if errors.As(err, &ke) {
+		return isRetryableHTTPCode(int(ke.Code), ke.Message)
+	}
+	if _, ok := status.FromError(err); ok {
+		converted := kerrors.FromError(err)
+		return isRetryableHTTPCode(int(converted.Code), converted.Message)
+	}
+	return false, http.StatusServiceUnavailable, err.Error()
 }
 
-// ExecuteJSON 封装通用的幂等表操作逻辑
+func isRetryableHTTPCode(code int, msg string) (bool, int, string) {
+	switch code {
+	case http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound:
+		return false, code, msg
+	default:
+		return true, code, msg
+	}
+}
+
 func ExecuteJSON[T any](
 	ctx context.Context,
 	store Store,
@@ -191,38 +282,43 @@ func ExecuteJSON[T any](
 	record, err := store.Begin(ctx, userID, operation, key)
 	if err != nil {
 		if errors.Is(err, ErrProcessing) {
-			return nil, false, errorx.New(errorx.CodeTooManyRequests, "正在处理中，请勿重复提交")
+			return nil, false, kerrors.New(http.StatusTooManyRequests, "IDEMPOTENCY_PROCESSING", "正在处理中，请勿重复提交")
 		}
 		return nil, false, err
 	}
 
-	// 1. 若已成功，直接幂等回放结果
 	if record.Status == StatusSuccess {
-		var replay T
-		if len(record.Response) > 0 {
-			if err := json.Unmarshal(record.Response, &replay); err == nil {
-				return &replay, true, nil
-			}
+		if len(record.Response) == 0 {
+			return new(T), true, nil
 		}
-		return nil, true, nil
+		var replay T
+		if err := json.Unmarshal(record.Response, &replay); err != nil {
+			return nil, false, fmt.Errorf("unmarshal idempotency response: %w", err)
+		}
+		return &replay, true, nil
 	}
 
-	// 2. 若不可重试的失败，回放历史错误
 	if record.Status == StatusFail && !record.Retryable {
-		return nil, false, errorx.New(record.ErrorCode, "前序请求已终态失败，不可重试")
+		code := record.ErrorCode
+		if code == 0 {
+			code = http.StatusBadRequest
+		}
+		return nil, false, kerrors.New(code, "IDEMPOTENCY_FAILED", "前序请求已终态失败，不可重试")
 	}
 
-	// 3. 执行业务闭包
 	res, err := fn(ctx)
 	if err != nil {
-		_ = store.Fail(ctx, record.ID, err)
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
+		defer cancel()
+		_ = store.Fail(persistCtx, record.ID, err)
 		return nil, false, err
 	}
 
-	// 4. 持久化成功响应
 	respBytes, mErr := json.Marshal(res)
 	if mErr == nil {
-		_ = store.Complete(ctx, record.ID, respBytes)
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
+		defer cancel()
+		_ = store.Complete(persistCtx, record.ID, respBytes)
 	}
 
 	return res, false, nil

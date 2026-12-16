@@ -5,6 +5,13 @@ metadata:
   namespace: chat-system
   annotations:
     kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "*"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, PUT, DELETE, PATCH, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization,X-User-Id,X-Idempotency-Key,Idempotency-Key,grpc-timeout"
+    nginx.ingress.kubernetes.io/cors-expose-headers: "X-Request-Id,Content-Length,Content-Type"
+    nginx.ingress.kubernetes.io/cors-max-age: "1728000"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
 spec:
@@ -12,10 +19,59 @@ spec:
     - host: chat.yourdomain.com
       http:
         paths:
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: connector
+                port:
+                  number: 8000
+          - path: /friends
+            pathType: Prefix
+            backend:
+              service:
+                name: friendship-service
+                port:
+                  number: 8004
+          - path: /groups
+            pathType: Prefix
+            backend:
+              service:
+                name: group-service
+                port:
+                  number: 8005
+          - path: /auth
+            pathType: Prefix
+            backend:
+              service:
+                name: user-service
+                port:
+                  number: 8002
+          - path: /user
+            pathType: Prefix
+            backend:
+              service:
+                name: user-service
+                port:
+                  number: 8002
+          - path: /messages
+            pathType: Prefix
+            backend:
+              service:
+                name: message-service
+                port:
+                  number: 8006
+          - path: /sessions
+            pathType: Prefix
+            backend:
+              service:
+                name: message-service
+                port:
+                  number: 8006
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: chat-server
+                name: connector
                 port:
                   number: 8000
