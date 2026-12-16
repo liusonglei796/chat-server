@@ -13,6 +13,7 @@ import (
 	"chat_server/internal/infra/idempotency"
 	"chat_server/internal/infra/jwt"
 	"chat_server/pkg/constants"
+	"chat_server/pkg/interceptor"
 )
 
 func init() {
@@ -545,4 +546,40 @@ func TestLogoutAndKickUser_DeletesTokenRow(t *testing.T) {
 			t.Fatalf("expected ServerBusy on KickUser delete failure, got %v", err)
 		}
 	})
+}
+
+func TestLogin_AntiIdempotency_AlwaysIssuesFreshTokens(t *testing.T) {
+	u := UserInfo{
+		Uuid:      "U399",
+		Nickname:  "anti_idemp_user",
+		CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if err := u.SetPassword("pw123456"); err != nil {
+		t.Fatalf("SetPassword failed: %v", err)
+	}
+
+	userStore := &fakeUserStore{users: map[string]UserInfo{"U399": u}}
+	tokenStore := newFakeTokenStore()
+	idempStore := idempotency.NewMemoryStore()
+	uc := NewUserUsecase(nil, userStore, tokenStore, idempStore)
+
+	ctx := interceptor.ContextWithIdempotencyKey(context.Background(), "same-login-key")
+	rsp1, err := uc.Login(ctx, LoginRequest{Username: "anti_idemp_user", Password: "pw123456"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("first Login failed: %v", err)
+	}
+	rsp2, err := uc.Login(ctx, LoginRequest{Username: "anti_idemp_user", Password: "pw123456"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("second Login failed: %v", err)
+	}
+
+	if rsp1.AccessToken == rsp2.AccessToken {
+		t.Fatal("Login replayed identical AccessToken; Login is AntiIdempotency and must issue fresh tokens every call")
+	}
+	if rsp1.RefreshToken == rsp2.RefreshToken {
+		t.Fatal("Login replayed identical RefreshToken; Login is AntiIdempotency and must issue fresh tokens every call")
+	}
+	if idempStore.Len() != 0 {
+		t.Fatalf("Login must never persist idempotency_record entries, got %d", idempStore.Len())
+	}
 }

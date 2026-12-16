@@ -26,16 +26,20 @@ type RouteStore struct {
 
 var _ connroute.Store = (*RouteStore)(nil)
 
-func InitRouteStore() *RouteStore {
-	conf := config.GetConfig()
-	addr := conf.RedisConfig.Host + ":" + strconv.Itoa(conf.RedisConfig.Port)
-	client := goredis.NewClient(&goredis.Options{
+func newRedisOptions(conf *config.RedisConfig) *goredis.Options {
+	addr := conf.Host + ":" + strconv.Itoa(conf.Port)
+	return &goredis.Options{
 		Addr:         addr,
-		Password:     conf.RedisConfig.Password,
-		DB:           conf.RedisConfig.Db,
+		Password:     conf.Password,
+		DB:           conf.Db,
 		PoolSize:     defaultRoutePoolSize,
 		MinIdleConns: defaultRoutePoolSize,
-	})
+	}
+}
+
+func InitRouteStore() *RouteStore {
+	conf := config.GetConfig()
+	client := goredis.NewClient(newRedisOptions(&conf.RedisConfig))
 	return NewRouteStore(client, defaultRoutePoolSize)
 }
 

@@ -17,6 +17,8 @@ type fakeRouteStore struct {
 	evalFailCount map[string]int
 	evalCalls     int
 	expireCalls   int
+	lastExpireCtx context.Context
+	lastEvalCtx   context.Context
 	deferTasks    bool
 	pendingTasks  []func()
 }
@@ -45,18 +47,20 @@ func (f *fakeRouteStore) Set(_ context.Context, key, value string, expiration ti
 	return nil
 }
 
-func (f *fakeRouteStore) Expire(_ context.Context, key string, expiration time.Duration) error {
+func (f *fakeRouteStore) Expire(ctx context.Context, key string, expiration time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.expireCalls++
+	f.lastExpireCtx = ctx
 	f.ttls[key] = expiration
 	return nil
 }
 
-func (f *fakeRouteStore) Eval(_ context.Context, script string, keys []string, args ...any) (any, error) {
+func (f *fakeRouteStore) Eval(ctx context.Context, script string, keys []string, args ...any) (any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.evalCalls++
+	f.lastEvalCtx = ctx
 	if len(keys) == 0 || len(args) == 0 {
 		return int64(0), nil
 	}
@@ -382,5 +386,43 @@ func TestRouter_BindAndSwap(t *testing.T) {
 	}
 	if fs.ttls[Key("U10")] != 45*time.Second {
 		t.Fatalf("expected 45s TTL, got %v", fs.ttls[Key("U10")])
+	}
+}
+
+func TestRouter_DefaultsAndAsyncIndependentTimeoutContext(t *testing.T) {
+	if DefaultTTL != 120*time.Second {
+		t.Fatalf("DefaultTTL = %v, want 120s", DefaultTTL)
+	}
+	if DefaultOpTimeout != 2*time.Second {
+		t.Fatalf("DefaultOpTimeout = %v, want 2s", DefaultOpTimeout)
+	}
+
+	fs := newFakeRouteStore()
+	r := New(fs)
+
+	before := time.Now()
+	r.RenewAsync("U_async")
+	if fs.lastExpireCtx == nil {
+		t.Fatal("expected RenewAsync to pass a non-nil context to Expire")
+	}
+	deadline, hasDeadline := fs.lastExpireCtx.Deadline()
+	if !hasDeadline {
+		t.Fatal("expected RenewAsync context to carry an independent DefaultOpTimeout deadline")
+	}
+	if remaining := deadline.Sub(before); remaining <= 0 || remaining > DefaultOpTimeout+200*time.Millisecond {
+		t.Fatalf("RenewAsync deadline delta = %v, want <= %v", remaining, DefaultOpTimeout)
+	}
+
+	before = time.Now()
+	r.UnbindIfMatchAsync("U_async", "connector-1:8001")
+	if fs.lastEvalCtx == nil {
+		t.Fatal("expected UnbindIfMatchAsync to pass a non-nil context to Eval")
+	}
+	deadline, hasDeadline = fs.lastEvalCtx.Deadline()
+	if !hasDeadline {
+		t.Fatal("expected UnbindIfMatchAsync context to carry an independent DefaultOpTimeout deadline")
+	}
+	if remaining := deadline.Sub(before); remaining <= 0 || remaining > DefaultOpTimeout+200*time.Millisecond {
+		t.Fatalf("UnbindIfMatchAsync deadline delta = %v, want <= %v", remaining, DefaultOpTimeout)
 	}
 }

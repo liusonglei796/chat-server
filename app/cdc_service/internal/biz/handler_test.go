@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/go-mysql-org/go-mysql/canal"
+	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -148,4 +149,66 @@ func extractHeader(headers []kgo.RecordHeader, key string) string {
 		}
 	}
 	return ""
+}
+
+type stubGTIDStore struct {
+	saveCalls int
+	saveErr   error
+}
+
+func (s *stubGTIDStore) Get(_ context.Context) (mysql.GTIDSet, error) { return nil, nil }
+func (s *stubGTIDStore) Save(_ context.Context, _ mysql.GTIDSet) error {
+	s.saveCalls++
+	return s.saveErr
+}
+
+func TestOutboxEventHandler_OnPosSynced_DirtyGatePreventsSelfLoop(t *testing.T) {
+	gtidSet, err := mysql.ParseMysqlGTIDSet("00000000-0000-0000-0000-000000000001:1-5")
+	require.NoError(t, err)
+
+	store := &stubGTIDStore{}
+	handler := NewOutboxEventHandler(store, func(_ context.Context, _, _ []byte, _ []kgo.RecordHeader) error {
+		return nil
+	})
+
+	require.NoError(t, handler.OnPosSynced(nil, mysql.Position{}, gtidSet, false))
+	assert.Equal(t, 0, store.saveCalls, "OnPosSynced must not write cdc_checkpoint when dirty=false (prevents binlog self-loop)")
+
+	fullTable := &schema.Table{
+		Schema: "chat_group",
+		Name:   "outbox",
+		Columns: []schema.TableColumn{
+			{Name: "uuid"},
+			{Name: "aggregate_id"},
+			{Name: "event_type"},
+			{Name: "payload"},
+		},
+	}
+	require.NoError(t, handler.OnRow(&canal.RowsEvent{
+		Table:  fullTable,
+		Action: canal.InsertAction,
+		Rows:   [][]any{{"O1", "G1", "group_created", `{}`}},
+	}))
+	assert.True(t, handler.dirty)
+
+	require.NoError(t, handler.OnPosSynced(nil, mysql.Position{}, gtidSet, false))
+	assert.Equal(t, 1, store.saveCalls)
+	assert.False(t, handler.dirty, "dirty flag must reset after successful checkpoint save")
+
+	require.NoError(t, handler.OnPosSynced(nil, mysql.Position{}, gtidSet, false))
+	assert.Equal(t, 1, store.saveCalls, "subsequent OnPosSynced without new outbox rows must not save again")
+
+	store.saveErr = errors.New("mysql checkpoint write failed")
+	handler.dirty = true
+	err = handler.OnPosSynced(nil, mysql.Position{}, gtidSet, false)
+	require.ErrorIs(t, err, store.saveErr)
+	assert.True(t, handler.dirty, "dirty flag must remain true when checkpoint save fails")
+}
+
+func TestBuildCanalConfig_Defaults(t *testing.T) {
+	cfg := buildCanalConfig(SyncerConfig{Addr: "mysql:3306"})
+	assert.Equal(t, []string{`^chat_.*\.outbox$`}, cfg.IncludeTableRegex)
+	assert.Equal(t, "mysql", cfg.Flavor)
+	assert.Empty(t, cfg.Dump.ExecutionPath)
+	assert.Equal(t, uint32(1001), cfg.ServerID)
 }

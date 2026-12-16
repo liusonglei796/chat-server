@@ -27,7 +27,9 @@ type CDCSyncer struct {
 	handler   *OutboxEventHandler
 }
 
-func NewCDCSyncer(cfg SyncerConfig) (*CDCSyncer, error) {
+const DefaultOutboxTableRegex = `^chat_.*\.outbox$`
+
+func buildCanalConfig(cfg SyncerConfig) *canal.Config {
 	canalCfg := canal.NewDefaultConfig()
 	canalCfg.Addr = cfg.Addr
 	canalCfg.User = cfg.User
@@ -44,8 +46,13 @@ func NewCDCSyncer(cfg SyncerConfig) (*CDCSyncer, error) {
 	if len(cfg.IncludeTableRegex) > 0 {
 		canalCfg.IncludeTableRegex = cfg.IncludeTableRegex
 	} else {
-		canalCfg.IncludeTableRegex = []string{`^chat_.*\.outbox$`}
+		canalCfg.IncludeTableRegex = []string{DefaultOutboxTableRegex}
 	}
+	return canalCfg
+}
+
+func NewCDCSyncer(cfg SyncerConfig) (*CDCSyncer, error) {
+	canalCfg := buildCanalConfig(cfg)
 
 	c, err := canal.NewCanal(canalCfg)
 	if err != nil {
